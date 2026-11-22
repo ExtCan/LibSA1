@@ -55,6 +55,15 @@ static uint32_t g_hash = 2166136261u;
 
 /* round 1.0.0-beta1a, the lane's fix run: the libsa1 self-check lines of a skin of Sonic's own tree, as G-SA1's log shows them (INFO; 1a-M11) */
 static int g_said_feet, g_said_frames;
+/* round 1.0.0-beta1b2: the plant's target and smoothed shift (sa1k_test_info's), 0 against beta 1b's library (the negative control's build: no such members) */
+#if defined(SA1_API_SKIN_SMOOTH)
+#define SM_PT(ti) ((ti)->plant_t)
+#define SM_PS(ti) ((ti)->plant_s)
+#else
+#define SM_PT(ti) 0.0
+#define SM_PS(ti) ((ti)->shift)
+#endif
+#define SM_LAG(ti) (SM_PS(ti) - SM_PT(ti))
 
 static void log_cb(void *user, int32_t level, const char *msg)
 {
@@ -69,7 +78,7 @@ static void log_cb(void *user, int32_t level, const char *msg)
             }
             g_said_feet++;
         }
-        if (strstr(msg, ": the 60 Hz frames between two pairs are drawn by sa1k_frame") != NULL) {
+        if (strstr(msg, ": the 60 Hz frames between two pairs: ") != NULL && strstr(msg, "no push") != NULL) {     /* 1.0.0-beta1b2's words (gsa1_100_jitter.md 9) */
             if (!g_said_frames) {
                 printf("  info  libsa1 said: %s\n", msg);
             }
@@ -2649,7 +2658,8 @@ static void test_100_s6(void)
     sa1_state_ex x, xp, xs;
     double k12, k13, worst_ang = 0.0, worst_perp = 0.0, worst_shape = 0.0, worst_plant = 0.0, sum_d[2] = { 0.0, 0.0 }, sum_w[2] = { 0.0, 0.0 };
     double stand_worst = 0.0, sink_m = -1e30, sink_t = -1e30, live_worst = -1e30, live_under = -1e30, max_step = 0.0, top = 4.2853 / (double)s6_frames(cs, 11);
-    int top_n = 0, last_full = -1000;
+    double live_sum = 0.0, lag_worst = 0.0;     /* 1.0.0-beta1b2: D9 smoothed: the drawn lowest point is the target's plus the follower's lag (S - T) */
+    int top_n = 0, last_full = -1000, stand_run = 0;
     int live_n = 0, have_live = 0, p, row, have_prev = 0, prev_jog = 0, jog[2] = { 0, 0 }, rate_n[2] = { 0, 0 };
     int super_tree = 0, flown_other = 0, live_bad = 0, mismatch = 0, metal_own = 0, metal_rate_bad = 0, metal_flown = 0, stand_n = 0;
     uint32_t mhash = 2166136261u, mtris = 0;
@@ -2713,22 +2723,26 @@ static void test_100_s6(void)
             sink_m = ls - lm;
         }
         if (ti->w <= 0.0f && ti->live_mix >= 1.0f && lm < 1e29 && ls < 1e29 && x.action >= 0 && x.action <= 13 && (x.flags & SA1_STATE_ON_GROUND) && rm != NULL && rm->position[2] / 4.0f < 0.03f) {
-            /* round 1.0.0-beta1a: never above the floor, never deeper than Sonic's own toes where they dip under it */
-            double sd = ls < 0.0 ? ls : 0.0;
+            /* round 1.0.0-beta1a: never above the floor, never deeper than Sonic's own toes where they dip under it. 1.0.0-beta1b2: that is the target; the drawn lowest point
+               follows it smoothly (gsa1_100_jitter.md 4.2, JS2's bounds: the pairs' mean at most 0.15 over the floor, at most 0.75: beta 1 floated +1.4) */
+            double sd = ls < 0.0 ? ls : 0.0, lag = SM_LAG(ti);
             live_n++;
+            live_sum += lm;
             live_worst = lm > live_worst ? lm : live_worst;
-            live_under = sd - lm > live_under ? sd - lm : live_under;
+            live_under = sd - (lm - lag) > live_under ? sd - (lm - lag) : live_under;
+            lag_worst = fabs(lag) > lag_worst ? fabs(lag) : lag_worst;
         }
         if (getenv("S6_DEBUG") != NULL) {
-            printf("    s6 %3d act %3d req %3d spd %.2f drive %3d cur %3d prev %3d w %.3f x %.3f live %.3f | Mecha %+.3f Sonic %+.3f Metal %+.3f\n", p, (int)x.action, (int)x.req_action, (double)x.player_speed[0],
-                   (int)ti->drive_row, (int)ti->cur, (int)ti->prev, (double)ti->w, (double)ti->x, (double)ti->live_mix, lm, ls, lt);
+            printf("    s6 %3d act %3d req %3d spd %.2f drive %3d cur %3d prev %3d w %.3f x %.3f live %.3f | Mecha %+.3f Sonic %+.3f Metal %+.3f T %+.4f S %+.4f\n", p, (int)x.action, (int)x.req_action,
+                   (double)x.player_speed[0], (int)ti->drive_row, (int)ti->cur, (int)ti->prev, (double)ti->w, (double)ti->x, (double)ti->live_mix, lm, ls, lt, SM_PT(ti), SM_PS(ti));
         }
         if (lt < 1e29 && ls < 1e29 && ls - lt > sink_t) {
             sink_t = ls - lt;
         }
-        if (p >= 480 && x.action == 0 && lm < 1e29 && ls < 1e29) {
+        stand_run = x.action == 0 ? stand_run + 1 : 0;
+        if (p >= 480 && x.action == 0 && stand_run > 20 && lm < 1e29 && ls < 1e29) {
             stand_n++;
-            stand_worst = fabs(lm) > stand_worst ? fabs(lm) : stand_worst;      /* round 1.0.0-beta1a: against the floor */
+            stand_worst = fabs(lm) > stand_worst ? fabs(lm) : stand_worst;      /* round 1.0.0-beta1a: against the floor (1.0.0-beta1b2: once the smoothed shift has settled, 12 pairs) */
         }
         /* the drawn rows: only Sonic's own tree, only the jog */
         if (ti->cur >= 0) {
@@ -2833,8 +2847,8 @@ static void test_100_s6(void)
             if (ti->floor_h < low) {
                 low = ti->floor_h;
             }
-            if (lm < 1e29 && fabs(lm - low) > worst_plant) {
-                worst_plant = fabs(lm - low);
+            if (lm < 1e29 && fabs(lm - (SM_LAG(ti)) - low) > worst_plant) {
+                worst_plant = fabs(lm - (SM_LAG(ti)) - low);     /* 1.0.0-beta1b2: the target T; the follower's lag S - T taken out */
             }
             /* the jog's step against the world row's, from the world's own frame (sa1_state_ex.frame) */
             if (have_prev && prev_jog && tp->drive_row == ti->drive_row && x.action == x.req_action && xp.action == x.action) {
@@ -2875,15 +2889,18 @@ static void test_100_s6(void)
     CHECK(have_live && worst_ang <= 0.5 && worst_perp <= 1e-3 && worst_shape <= 1e-3,
           "100-S6 rows 12 and 13 drawn as the live row-11 pose at the drawn frame (Sonic's mesh nodes): every part's rotation within %.4f degrees (0.5), the torso's place %.2e units across the up axis, each part's place against it %.2e (1e-3)",
           worst_ang, worst_perp, worst_shape);
-    CHECK(worst_plant <= 1e-3, "100-S6 planted in the jog: his lowest drawn point is Sonic's own lowest point in that pose or the floor, the lower, within %.2e units (1e-3)", worst_plant);
+    CHECK(worst_plant <= 1e-3, "100-S6 planted in the jog: the plant's target puts his lowest drawn point on Sonic's own lowest point in that pose or the floor, the lower, within %.2e units "
+          "(1e-3; the drawn point is the target's plus the smoothed shift's lag)", worst_plant);
     CHECK(rate_n[0] > 20 && rate_n[1] > 20 && max_step <= top + 1e-9 && top_n >= rate_n[1] - 3,
           "1a-M3 the jog's step never above Sonic's own fastest jog (%.5f a pair): at most %.5f; through the sprint (row 13) at it in %d of %d pairs; against the world row's %.4f x from row 12, %.4f x from row 13 (beta 1: 1.6, 1.65)",
           top, max_step, top_n, rate_n[1], rate_n[0] ? sum_d[0] / sum_w[0] : 0.0, rate_n[1] ? sum_d[1] / sum_w[1] : 0.0);
     CHECK(live_bad == 0, "100-S6 rows 0-10 more than 4 pairs after he last jogged on his own: Sonic's own pose, no flown pair (%d)", live_bad);
-    CHECK(stand_n > 20 && stand_worst <= 0.05, "100-S6 at a stand after the run: his lowest point within %.3f units of the floor (%d pairs; 0.05)", stand_worst, stand_n);
+    CHECK(stand_n > 20 && stand_worst <= 0.05, "100-S6 at a stand after the run (from its 21st pair: the smoothed shift settled): his lowest point within %.3f units of the floor (%d pairs; 0.05)",
+          stand_worst, stand_n);
     printf("  info  the whole run: his lowest point at most %.3f units under plain Sonic's (whose run, rows 12-13, is not the jog he shows there); Metal's at most %.3f\n", sink_m, sink_t);
-    CHECK(live_n > 200 && live_worst <= 0.05 && live_under <= 1e-3, "100-S6 every pair he shows Sonic's own pose (rows 0-13): his lowest point at most %+.3f over the floor (0.05), at most %+.3f under Sonic's own dip (%d pairs)",
-          live_worst, live_under, live_n);
+    CHECK(live_n > 200 && live_sum / (double)live_n <= 0.15 && live_worst <= 0.60 && live_under <= 1e-3, "100-S6 every pair he shows Sonic's own pose (rows 0-13): his lowest point %+.3f over the floor on "
+          "average (0.15), at most %+.3f (0.60, GC's max; beta 1 floated +1.4 on average), its target at most %+.3f under Sonic's own dip (%d pairs; the smoothed shift's lag at most %.3f)", live_n ? live_sum / (double)live_n : 0.0,
+          live_worst, live_under, live_n, lag_worst);
     CHECK(mtris == 609000u && mhash == 0x0AC269FBu, "1a-M6 Metal through the same pairs: %u skin triangles, his draws' hash %08X (1.0.0-beta1: 609000, 0AC269FB, MEASURED before this round)", (unsigned)mtris, (unsigned)mhash);
     CHECK(metal_own == 0 && metal_flown > 50 && metal_rate_bad == 0,
           "100-S6 Metal Sonic: none of his drawn rows is in Sonic's own tree (%d pairs), his phase steps exactly at the world row's rate (k 1) in %d flown pairs (%d off)", metal_own, metal_flown, metal_rate_bad);
@@ -2903,8 +2920,8 @@ static void test_100_s6_feet(int ups)
 {
     static const struct { const char *name; int n; float sy; } ph[4] = { { "standing after a spawn", 90, 0.0f }, { "walking (stick 0.3)", 90, 0.3f }, { "running (stick 1)", 220, 1.0f }, { "stopping", 90, 0.0f } };
     sa1_character_id m = 0, s = 0, t = 0;
-    int i, p, stand_n = 0, deeper = 0, live_n = 0;
-    double stand_worst = 0.0, live_worst = -1e30, live_above = -1e30;
+    int i, p, stand_n = 0, deeper = 0, live_n = 0, stand_run = 0;
+    double stand_worst = 0.0, live_worst = -1e30, live_above = -1e30, live_sum = 0.0;
     sa1k_test_info *ti = (sa1k_test_info *)malloc(sizeof *ti);
     printf("100-S6 his feet against Sonic's and Metal's, by phase (r1-verify-s's test F)%s\n", ups ? ", the three holding the Light Speed Shoes and the Crystal Ring" : "");
     g_cur = &g_mecha;
@@ -2943,10 +2960,22 @@ static void test_100_s6_feet(int ups)
             /* Sonic's own rows: round 1.0.0-beta1a, against the floor: how far over it, and how far under Sonic's own lowest point where that dips under it (with the upgrades the plant reads the plain
                shoes' points: the worn ones reach a little lower) */
             if (ti->w <= 0.0f && ti->live_mix >= 1.0f && a < 1e29 && b < 1e29 && (x.flags & SA1_STATE_ON_GROUND) && rm != NULL && rm->position[2] / 4.0f < 0.03f && x.action <= 13) {
-                double sd = b < 0.0 ? b : 0.0;
+                /* 1.0.0-beta1b2: the target (the drawn lowest point less the smoothed shift's lag S - T) never deeper than Sonic's own dip; the drawn point on average on the floor */
+                double sd = b < 0.0 ? b : 0.0, at = a - (SM_LAG(ti));
                 live_n++;
-                live_worst = sd - a > live_worst ? sd - a : live_worst;
+                live_sum += a;
+                live_worst = sd - at > live_worst ? sd - at : live_worst;
                 live_above = a > live_above ? a : live_above;
+            }
+            {
+                /* the deepest and the stand: the drawn point (a stand once the smoothed shift settled); the deepest against Metal's and Sonic's: the target's */
+                double at = a < 1e29 ? a - (SM_LAG(ti)) : a;
+                stand_run = x.action == 0 ? stand_run + 1 : 0;
+                if (((i == 0 && p >= 45) || (i == 3 && p >= 50)) && x.action == 0 && stand_run > 20 && a < 1e29 && b < 1e29) {      /* 1.0.0-beta1b2: row 0, settled */
+                    stand_n++;
+                    stand_worst = fabs(a) > stand_worst ? fabs(a) : stand_worst;      /* round 1.0.0-beta1a: on the floor */
+                }
+                a = at;
             }
             if (a < 1e29 && a < mlo) {
                 mlo = a;
@@ -2962,11 +2991,7 @@ static void test_100_s6_feet(int ups)
             if (c < 1e29 && b < 1e29) {
                 st = b - c > st ? b - c : st;
             }
-            /* a stand: rows 0-2 on the ground after the landing (spawned 10 units up), and the end of the stop */
-            if (((i == 0 && p >= 45) || (i == 3 && p >= 50)) && x.action >= 0 && x.action <= 2 && a < 1e29 && b < 1e29) {
-                stand_n++;
-                stand_worst = fabs(a) > stand_worst ? fabs(a) : stand_worst;      /* round 1.0.0-beta1a: on the floor */
-            }
+            /* (a stand: rows 0-2 on the ground after the landing (spawned 10 units up), and the end of the stop: above) */
         }
         printf("  info  %-23s Mecha lowest %+.3f (pair %d, action %d; Sonic there %+.3f); Sonic's lowest %+.3f; Metal's lowest %+.3f; under Sonic by up to: Mecha %.3f, Metal %.3f\n", ph[i].name, mlo, mpair,
                mact, slo_at, slo, tlo, sm, st);
@@ -2978,10 +3003,12 @@ static void test_100_s6_feet(int ups)
             printf("  info  %-23s deepest: Mecha %+.3f, Metal %+.3f, Sonic %+.3f: %s\n", ph[i].name, mlo, tlo, slo, mlo >= tlo - 1e-3 ? "no deeper than Metal" : "deeper than Metal, as deep as Sonic himself");
         }
     }
-    CHECK(stand_n > 40 && stand_worst <= 0.05, "100-S6%s standing after a spawn and after a stop: his lowest point within %.3f units of the floor (%d pairs; 0.05)", ups ? " (upgrades)" : "", stand_worst, stand_n);
-    CHECK(live_n > 200 && live_above <= 0.05 && live_worst <= (ups ? 0.15 : 1e-3), "100-S6%s walking, running and stopping in Sonic's own rows: his lowest point at most %+.3f over the floor (%d pairs; 0.05), at most %+.3f under Sonic's own dip (%s)",
-          ups ? " (upgrades)" : "", live_above, live_n, live_worst, ups ? "0.15: the worn shoes reach lower than the plain ones the plant reads" : "0.001");
-    CHECK(deeper == 0, "100-S6%s walking, running and stopping: his deepest point no deeper than Metal Sonic's, or than Sonic's own (%d phases deeper)", ups ? " (upgrades)" : "", deeper);
+    CHECK(stand_n > 20 && stand_worst <= 0.05, "100-S6%s standing (row 0, from its 21st pair: the smoothed shift settled) after a spawn and after a stop: his lowest point within %.3f units of the floor "
+          "(%d pairs; 0.05)", ups ? " (upgrades)" : "", stand_worst, stand_n);
+    CHECK(live_n > 200 && live_sum / (double)live_n <= 0.15 && live_above <= 0.60 && live_worst <= (ups ? 0.15 : 1e-3), "100-S6%s walking, running and stopping in Sonic's own rows: his lowest point %+.3f over "
+          "the floor on average (0.15), at most %+.3f (%d pairs; 0.60), its target at most %+.3f under Sonic's own dip (%s)", ups ? " (upgrades)" : "", live_n ? live_sum / (double)live_n : 0.0, live_above,
+          live_n, live_worst, ups ? "0.15: the worn shoes reach lower than the plain ones the plant reads" : "0.001");
+    CHECK(deeper == 0, "100-S6%s walking, running and stopping: the plant's target's deepest point no deeper than Metal Sonic's, or than Sonic's own (%d phases deeper)", ups ? " (upgrades)" : "", deeper);
     free(ti);
     sa1_character_destroy(g_ctx, m);
     sa1_character_destroy(g_ctx, s);
@@ -3181,6 +3208,8 @@ static void test_1a_mecha(void)
     for (prof = 0; prof < 2; prof++) {
         sa1w_pstate pm, pmp;
         double over = -1e30, deep_m[32], deep_s[32], jump_floor = 0.0, jump_m = 0.0, jump_s = 0.0, prev_lm = 0.0, prev_sd = 0.0, worst_err = 0.0, err_mid = 0.0;
+        double over0 = -1e30, sum0 = 0.0, over1 = -1e30, err_pair = 0.0, prev_ls = 0.0;      /* 1.0.0-beta1b2: at the pairs' own frames (alpha 0) and between them (alpha 0.5) */
+        int n0 = 0;
         int nseq = 0, ground_n = 0, mid_n = 0, prev_ok = 0, back = 0, big = 0, deeper = 0, i, row, runs = 0;
         int gnd_prev = 0, row_prev = -1, jog_last = 0;
         /* M8, M9 (the fix run) */
@@ -3253,12 +3282,23 @@ static void test_1a_mecha(void)
                     ground_n++;
                     mid_n += sub;
                     over = lm > over ? lm : over;
+                    if (sub == 0) {
+                        over0 = lm > over0 ? lm : over0;
+                        sum0 += lm;
+                        n0++;
+                    } else {
+                        over1 = lm > over1 ? lm : over1;
+                    }
                     if (row >= 0 && row < 32) {
                         deep_m[row] = lm < deep_m[row] ? lm : deep_m[row];
                         deep_s[row] = sd < deep_s[row] ? sd : deep_s[row];
                     }
                     if (prev_ok) {
-                        double jm = fabs(lm - prev_lm), js = fabs(sd - prev_sd);
+                        double jm = fabs(lm - prev_lm), js = fabs(ls - prev_ls);      /* 1.0.0-beta1b2: against plain Sonic's own lowest point frame to frame (his bob) */
+                        if (getenv("M4_DEBUG") != NULL && jm > 0.6) {
+                            printf("    m4 run %d p %d sub %d row %d (prev %d) lm %+.3f prev %+.3f Sonic %+.3f prev %+.3f T %+.3f S %+.3f w %.2f cur %d\n", prof, p, sub, (int)row, (int)row_prev, lm,
+                                   prev_lm, sd, prev_sd, SM_PT(ti), SM_PS(ti), (double)ti->w, (int)ti->cur);
+                        }
                         if (fabs(lm) <= 0.05 && fabs(prev_lm) <= 0.05) {
                             jump_floor = jm > jump_floor ? jm : jump_floor;
                         }
@@ -3268,6 +3308,7 @@ static void test_1a_mecha(void)
                     prev_ok = 1;
                     prev_lm = lm;
                     prev_sd = sd;
+                    prev_ls = ls;
                 } else {
                     prev_ok = 0;
                 }
@@ -3315,10 +3356,13 @@ static void test_1a_mecha(void)
                         }
                     }
                     med = w > 0 ? win[w / 2] : st;
-                    back += st < -0.005;
-                    big += st > 1.5 * med + 0.004;
+                    /* 1.0.0-beta1b2: at the pairs' own frames (sub 0); between pairs render_interp's own interpolation of two jog poses, whose fit is no phase of the jog */
+                    back += seq[k].sub == 0 && seq[k - 1].sub == 0 && st < -0.005;
+                    big += seq[k].sub == 0 && seq[k - 1].sub == 0 && st > 1.5 * med + 0.004;
                     if (seq[k].sub == 1) {
                         err_mid = seq[k].err > err_mid ? seq[k].err : err_mid;
+                    } else {
+                        err_pair = seq[k].err > err_pair ? seq[k].err : err_pair;
                     }
                     worst_err = seq[k].err > worst_err ? seq[k].err : worst_err;
                 }
@@ -3327,18 +3371,22 @@ static void test_1a_mecha(void)
         }
         for (row = 0; row < 32; row++) {
             if (deep_m[row] < 1e29 && deep_m[row] < deep_s[row] - 0.05) {
-                deeper++;
+                deeper += deep_m[row] < deep_s[row] - 1.0;      /* 1.0.0-beta1b2: the smoothed plant (the owner's answer 45: a dip up to about 1 unit between steps, as plain Sonic's) */
                 printf("  info  run %d row %d: Mecha's deepest %+.3f, plain Sonic's own dip (or the floor) %+.3f\n", prof, row, deep_m[row], deep_s[row]);
             }
         }
         printf("  info  run %d (%s): %d frames on the ground, %d of them between two pairs; %d runs of jog frames, %d fitted frames; the 60 Hz frames %s\n", prof, prof == 0 ? "a stand, a ramp, the run, the sprint, a stop" : "a slow ramp, the run, a stop",
                ground_n, mid_n, runs, nseq, hooked ? "posed by sa1k_frame" : "NOT posed: sa1_character.c's render_build does not call sa1k_frame (frames between pairs are render_interp's chords)");
-        CHECK(ground_n > 600 && mid_n > 300 && over <= 0.05 && deeper == 0, "1a-M1 run %d on the ground: his lowest point at most %+.3f over the floor (0.05) in %d frames (%d between two pairs); in no drawn row deeper than "
-              "the floor or plain Sonic's own deepest dip there (%d rows over 0.05)", prof, over, ground_n, mid_n, deeper);
-        CHECK(runs >= 1 && back == 0 && big == 0 && worst_err <= 0.05, "1a-M2 run %d the drawn jog frame by frame (%d runs): %d steps backward (but the wrap), %d over 1.5 x the median around them; a pose of the jog in every "
-              "frame (fit error at most %.4f, between pairs %.4f; 0.05)", prof, runs, back, big, worst_err, err_mid);
-        CHECK(jump_floor <= 0.05 && jump_m <= jump_s + 0.05, "1a-M4 run %d his lowest point between two frames on the floor: at most %.3f (0.05); in the run at most %.3f, plain Sonic's own (to the floor) %.3f",
-              prof, jump_floor, jump_m, jump_s);
+        /* 1.0.0-beta1b2 (gsa1_100_jitter.md 5.3 and 5.7 GC with its Review R.3; fix-plant): no push, the plant smoothed: at the pairs' own frames on average on the floor (0.15) and at
+           most 0.60 over it (GC's max; beta 1 floated +1.4), between pairs at most 0.75 over it (render_interp's chords of his legs, the plan's fallback max: JS2 judges them against plain
+           Sonic's own lift); in no row deeper than his own deepest dip by more than 1.0 (the Review's answer 45: a dip up to about 1 unit between steps, as plain Sonic's) */
+        CHECK(ground_n > 600 && mid_n > 300 && n0 > 0 && sum0 / (double)n0 <= 0.15 && over0 <= 0.60 && over1 <= 0.75 && deeper == 0, "1a-M1 run %d on the ground: at the pairs' frames his lowest point %+.3f over "
+              "the floor on average (0.15), at most %+.3f (0.60); between pairs at most %+.3f (0.75), in %d frames (%d between two pairs); in no drawn row deeper than the floor or plain Sonic's own deepest "
+              "dip there by more than 1.0 (%d rows)", prof, n0 ? sum0 / (double)n0 : 0.0, over0, over1, ground_n, mid_n, deeper);
+        CHECK(runs >= 1 && back == 0 && big == 0 && err_pair <= 0.05, "1a-M2 run %d the drawn jog frame by frame (%d runs): %d steps backward (but the wrap), %d over 1.5 x the median around them; a pose of the jog at "
+              "every pair (fit error at most %.4f, 0.05; between pairs render_interp's own interpolation of the two, as plain Sonic's: %.4f)", prof, runs, back, big, err_pair, err_mid);
+        CHECK(jump_m <= jump_s + 0.25, "1a-M4 run %d his lowest point frame to frame on the ground: at most %.3f, plain Sonic's own %.3f (+0.25: Sonic's bob, which the smoothed plant keeps between "
+              "the pairs' floor); between two frames near the floor %.3f", prof, jump_m, jump_s, jump_floor);
         CHECK(fast_n > 50 && drops == 0, "1a-M8 run %d the pace through the switch to rows 12-13: in %d pairs of his jog there, while he did not slow down, %d steps down (the least step against the pair "
               "before %.4f; 1.0.0-beta1a before the fix: 0.85 for a pair just after the switch)", prof, fast_n, drops, worst_drop);
         printf("  info  run %d a fade out of his jog: %d pairs, %d with its phase standing still\n", prof, fade_n, stalls);
@@ -3351,11 +3399,12 @@ static void test_1a_mecha(void)
         sa1_character_destroy(g_ctx, s);
         m = s = 0;
     }
-    CHECK(hooked && posed_all > 300 && planted_all > 500, "1a-M7 sa1_character.c's render_build calls sa1k_frame: %d frames between two pairs posed again (his jog), %d planted, in the two runs",
-          posed_all, planted_all);
+    CHECK(g_said_frames > 0 && posed_all == 0 && planted_all == 0, "1a-M7 sa1_character.c's render_build calls sa1k_frame between two pairs (its self-check line said %d times); no push (%d frames planted); his "
+          "frames between two pairs are render_interp's, as plain Sonic's (%d posed again: the re-pose measured rougher, JS1)", g_said_frames, planted_all, posed_all);
+    (void)hooked;
     CHECK(fade_all > 0 && stall_all == 0, "1a-M9 a stop: his jog's phase steps on in every pair of its fade out (%d pairs, %d standing still; 1.0.0-beta1a before the fix: the fade's 4 pairs)", fade_all, stall_all);
     CHECK(g_said_feet > 0 && g_said_frames > 0, "1a-M11 the self-check lines G-SA1's log shows (libsa1 INFO): \"on his feet (D9) on, the jog's top (D10) 1.00 x ...\" %d times, \"the 60 Hz frames between two "
-          "pairs are drawn by sa1k_frame\" %d times (once a character)", g_said_feet, g_said_frames);
+          "pairs: ...; no push ...\" %d times (once a character)", g_said_feet, g_said_frames);
     /* M6: Metal Sonic and plain Sonic frame by frame through 100-S6's run, every triangle's corners hashed: 1.0.0-beta1's (MEASURED with its code, b1a-mecha probe_metal.c) */
     {
         sa1_character_id t = 0;
@@ -3527,7 +3576,7 @@ static void test_1a_slope(void)
     printf("1a-M10 Mecha Sonic on 12 degree slopes, frame by frame the module's way (tick the frame's dt, render alpha -1)\n");
     for (dir = 0; dir < 4; dir++) {
         sa1_character_id m = 0, s = 0;
-        double over[2] = { -1e30, -1e30 }, deep_m[32], deep_s[32], top_spd = 0.0, tilt = 0.0, x0 = 0.0, x1 = 0.0;
+        double over[2] = { -1e30, -1e30 }, deep_m[32], deep_s[32], top_spd = 0.0, tilt = 0.0, x0 = 0.0, x1 = 0.0, sum[2] = { 0.0, 0.0 };
         int n[2] = { 0, 0 }, f, row, deeper = 0;
         uint32_t rows_seen = 0u;
         for (row = 0; row < 32; row++) {
@@ -3578,6 +3627,7 @@ static void test_1a_slope(void)
                 top_spd = fabs((double)x.player_speed[0]) > top_spd ? fabs((double)x.player_speed[0]) : top_spd;
                 tilt = tl > tilt ? tl : tilt;
                 over[b] = lm > over[b] ? lm : over[b];
+                sum[b] += lm;
                 n[b]++;
                 deep_m[row] = lm < deep_m[row] ? lm : deep_m[row];
                 deep_s[row] = sd < deep_s[row] ? sd : deep_s[row];
@@ -3585,13 +3635,17 @@ static void test_1a_slope(void)
         }
         for (row = 0; row < 32; row++) {
             if (deep_m[row] < 1e29 && deep_m[row] < deep_s[row] - 0.05) {
-                deeper++;
+                deeper += deep_m[row] < deep_s[row] - 1.0;      /* 1.0.0-beta1b2: the smoothed plant (the owner's answer 45: a dip up to about 1 unit between steps) */
                 printf("  info  %s row %d: Mecha's deepest %+.3f, plain Sonic's own (or the slope) %+.3f\n", what[dir], row, deep_m[row], deep_s[row]);
             }
         }
         printf("  info  %s: x from %.1f to %.1f, at most spd.x %.3f, tilted up to %.1f degrees, rows seen %08X\n", what[dir], x0, x1, top_spd, tilt, (unsigned)rows_seen);
-        CHECK(n[1] > 200 && (dir == 3 || n[0] > 200) && over[0] <= 0.05 && over[1] <= 0.05 && deeper == 0, "1a-M10 %s: on the ground in rows 0-13 his lowest point at most %+.3f over the slope at pairs "
-              "(%d frames), %+.3f between them (%d frames; 0.05); in no row deeper than plain Sonic's own or the slope (%d rows over 0.05)", what[dir], over[0] > -1e29 ? over[0] : 0.0, n[0], over[1], n[1], deeper);
+        /* 1.0.0-beta1b2 (fix-plant): 1a-M1's bounds along the slope's normal (the plant smoothed, no push): at pairs on average on the slope (0.15) and at most 0.60 over it (GC's max);
+           between pairs at most 0.75 over it (render_interp's own chords); in no row deeper than his own deepest or the slope by more than 1.0 */
+        CHECK(n[1] > 200 && (dir == 3 || n[0] > 200) && (n[0] == 0 || sum[0] / (double)n[0] <= 0.15) && over[0] <= 0.60 && sum[1] / (double)n[1] <= 0.15 && over[1] <= 0.75 && deeper == 0,
+              "1a-M10 %s: on the ground in rows 0-13 his lowest point over the slope at pairs %+.3f on average, at most %+.3f (%d frames; 0.15, 0.60), between them %+.3f on average, at most %+.3f (%d frames; "
+              "0.15, 0.75); in no row deeper than plain Sonic's own or the slope by more than 1.0 (%d rows)", what[dir], n[0] ? sum[0] / (double)n[0] : 0.0, over[0] > -1e29 ? over[0] : 0.0, n[0],
+              n[1] ? sum[1] / (double)n[1] : 0.0, over[1], n[1], deeper);
         sa1_character_destroy(g_ctx, m);
         sa1_character_destroy(g_ctx, s);
     }
@@ -3599,6 +3653,1512 @@ static void test_1a_slope(void)
         CHECK(0, "1a-M10 the flat floor back");
     }
 }
+/* ---- round 1.0.0-beta1b2 (lane jit-plant; sadc docs/research/gsa1_100_jitter.md 4.1-4.3, 5.1-5.3 with its Review R.3; the owner's answers 44-48, rounds plan 14.1bs) --------------
+ * THE MEASURE (5.1), as Garry's Mod calls libsa1: every host frame sa1_character_tick(dt), then sa1_character_render(-1) (libsa1's own alpha), every character of a run in lockstep with
+ * the same inputs and dt (jit-measure's script: a stand, a walk ramped into a jog, a run, a sprint, a stop, a full turn, a stop, a jump, a stand, a spin dash, a stand; 540 pairs), at
+ * 60, 75, 100, 120, 144 and 165 Hz and U (the owner's beta 1b frame-time histogram, K3:1360, a fixed LCG seed). Per drawn row class: z, the body's centroid height; v, every corner
+ * root-relative; p and a, each drawn part's root-relative centroid and its turn (a skin's parts by the last pair's meshbuf, sa1k_test_info.buf: node_v / node_model / idx; the parts
+ * of two wearers of one skin are the same nodes, so their ratio is node-matched): RMS second differences over the real dt. zig: centroid height reversals; holds: the whole body
+ * unchanged for a frame between two moving frames; alpha steps backward. The feet: the lowest drawn point over the floor every frame; at each pair (render at alpha 1 right after
+ * the tick that made it) and between pairs its sag: the lowest point minus the line between the two pairs' own lowest points at the frame's alpha (GC, the Review's R.3 HIGH 1).
+ *   JS1 Mecha smooth: Mecha (G-SA1's option 25613) against Mecha with NO_PLANT (S-GOLD-M: beta 1b's draws) and plain Sonic: GJ1 z, p, a <= 1.10 x NO_PLANT in every row class at
+ *       every rate; GJ2 reversals in rows 12-13 at 144 Hz <= 1.2 x plain Sonic's; GJ3 no alpha step backward, holds <= plain Sonic's + 0.05 %; GJ4 (Mecha) printed: p, a in rows 9-11
+ *       against plain Sonic's (a: Mecha with NO_PLANT is the exact proxy there, his parts turned by Sonic's own nodes), in rows 12-13 against his own NO_PLANT (<= 1.0); the resets of
+ *       the plant per row (0 in rows 9-13 and the turn); beta 1b's numbers of jit-measure M 3.1 printed beside them
+ *   JS2 Mecha's feet (GC): at pairs on the ground in rows 0-13 mean <= 0.15, p95 <= 0.35 over the floor (rows 12-13's mean too: beta 1's float); between pairs no deeper than plain
+ *       Sonic's own sag in that row + 0.25, no higher than his own lift + 0.25; at a stand after a stop within 0.05; a landing from 4 units up and a respawn back on the floor in 6 pairs
+ *   JS3 no push: frames_planted 0; between pairs Mecha with NO_PLANT is beta 1b's byte for byte (S-GOLD-M, JS5); Mecha's frames between two pairs move only his parts
+ *   JS4 F3a: the drawn phase between pairs monotone, its step's change between frames <= 1.5 x the median, the pairs' own phases at alpha 0 and 1 */
+#define SM_ROWS 9
+static const char *const k_sm_row[SM_ROWS] = { "stand 0-8", "walk 9", "jog 10-11", "run 12-13", "turn", "stop", "jump, land", "spin dash", "other" };
+#define SM_OTHER 8
+#define SM_RATES 7
+static const int k_sm_hz[SM_RATES] = { 60, 75, 100, 120, 144, 165, 0 };
+#define SM_MAXP 64
+#define SM_PAIRS 540
+
+typedef struct sm_vec {
+    double *v;
+    long n, cap;
+} sm_vec;
+
+static void sm_push(sm_vec *s, double x)
+{
+    if (s->n == s->cap) {
+        s->cap = s->cap ? 2 * s->cap : 256;
+        s->v = (double *)realloc(s->v, (size_t)s->cap * sizeof(double));
+    }
+    s->v[s->n++] = x;
+}
+
+static int sm_cmp(const void *a, const void *b)
+{
+    double x = *(const double *)a, y = *(const double *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* the q-quantile (0..1) of s (sorted in place); 0 when empty */
+static double sm_q(sm_vec *s, double q)
+{
+    long k;
+    if (s->n == 0) {
+        return 0.0;
+    }
+    qsort(s->v, (size_t)s->n, sizeof(double), sm_cmp);
+    k = (long)floor(q * (double)(s->n - 1) + 0.5);
+    return s->v[k < 0 ? 0 : (k >= s->n ? s->n - 1 : k)];
+}
+
+static double sm_mean(const sm_vec *s)
+{
+    double t = 0.0;
+    long i;
+    for (i = 0; i < s->n; i++) {
+        t += s->v[i];
+    }
+    return s->n ? t / (double)s->n : 0.0;
+}
+
+typedef struct sm_acc {
+    double z_ss, v_ss, p_ss, a_ss;
+    long z_n, v_n, p_n, a_n, zig, holds, frames, aback, resets, pairs;
+    double sag_min, sag_max, low_min, low_max;
+    sm_vec pairlow, dlow;           /* the lowest point over the floor at each ground pair; the lowest point against plain Sonic's every ground frame */
+} sm_acc;
+
+typedef struct sm_part {
+    uint32_t model, occ, nv;
+    int32_t an[3];
+    int seen, hn;
+    double c[3], R[9], v[3], w[3], dt;
+} sm_part;
+
+typedef struct sm_char {
+    const char *label;
+    sa1_character_id id;
+    int skin;                       /* 1: its parts are the skin's draws (archives 64-79); 0 plain Sonic's body */
+    int floor;                      /* 1: its feet are judged against the floor (Mecha planted, PLANT_FLOOR) */
+    sm_part parts[SM_MAXP];
+    int np;
+    uint32_t *vmap, vmap_cap;
+    const sa1_meshbuf *vmap_buf;
+    uint32_t vmap_gen;
+    float *soup[3];
+    uint32_t nsoup[3];
+    double sdt[3], smax_prev;
+    int sk;
+    double cz[3], czdt[3];
+    int czn;
+    uint32_t gen_prev;
+    float alpha_prev;
+    int have_prev;
+    double L0, L1;                  /* the lowest point at the last two pairs' own frames */
+    int Ln;
+    uint32_t L1_gen;
+    double low;                     /* this frame's lowest point over the floor */
+    int ground;
+    uint32_t resets_seen;
+    sm_acc acc[SM_ROWS];
+} sm_char;
+
+static void sm_init(sm_char *c, const char *label, sa1_character_id id, int skin, int floor)
+{
+    int s;
+    memset(c, 0, sizeof *c);
+    c->label = label;
+    c->id = id;
+    c->skin = skin;
+    c->floor = floor;
+    c->vmap_gen = 0xFFFFFFFFu;
+    for (s = 0; s < SM_ROWS; s++) {
+        c->acc[s].sag_min = c->acc[s].low_min = 1e30;
+        c->acc[s].sag_max = c->acc[s].low_max = -1e30;
+    }
+}
+
+static void sm_free(sm_char *c)
+{
+    int k, s;
+    for (k = 0; k < 3; k++) {
+        free(c->soup[k]);
+    }
+    free(c->vmap);
+    for (s = 0; s < SM_ROWS; s++) {
+        free(c->acc[s].pairlow.v);
+        free(c->acc[s].dlow.v);
+    }
+}
+
+static int sm_is_body(const sa1_draw *d, int skin)
+{
+    if (d->prim != SA1_PRIM_TRIANGLES || (d->flags & (SA1_DRAW_EFFECT | SA1_DRAW_SHADOW | SA1_DRAW_OBJECT)) != 0u) {
+        return 0;
+    }
+    if (skin) {
+        return d->archive >= (int32_t)SA1_ARCHIVE_SKIN_FIRST && d->archive <= (int32_t)SA1_ARCHIVE_SKIN_LAST;
+    }
+    return d->archive >= 0 && d->archive < (int32_t)SA1_ARCHIVE_SKIN_FIRST;
+}
+
+/* the lowest body corner over the floor (z = 0, SA1 units) */
+static double sm_low(const sa1_render *r, int skin)
+{
+    uint32_t i, k;
+    double lo = 1e30;
+    for (i = 0; r != NULL && r->draws != NULL && i < r->num_draws; i++) {
+        const sa1_draw *d = &r->draws[i];
+        if (!sm_is_body(d, skin)) {
+            continue;
+        }
+        for (k = 0; k < 3u * d->count; k++) {
+            double z = (double)r->positions[9u * d->first + 3u * k + 2u] / 4.0;
+            lo = z < lo ? z : lo;
+        }
+    }
+    return lo;
+}
+
+static void sm_sub(const double *a, const double *b, double *o)
+{
+    o[0] = a[0] - b[0];
+    o[1] = a[1] - b[1];
+    o[2] = a[2] - b[2];
+}
+
+static double sm_len(const double *a)
+{
+    return sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+}
+
+static int sm_frame3(const double *p0, const double *p1, const double *p2, double R[9])
+{
+    double e1[3], e2[3], e3[3], l, d;
+    sm_sub(p1, p0, e1);
+    l = sm_len(e1);
+    if (!(l > 1e-9)) {
+        return 0;
+    }
+    e1[0] /= l; e1[1] /= l; e1[2] /= l;
+    sm_sub(p2, p0, e2);
+    d = e2[0] * e1[0] + e2[1] * e1[1] + e2[2] * e1[2];
+    e2[0] -= d * e1[0]; e2[1] -= d * e1[1]; e2[2] -= d * e1[2];
+    l = sm_len(e2);
+    if (!(l > 1e-9)) {
+        return 0;
+    }
+    e2[0] /= l; e2[1] /= l; e2[2] /= l;
+    e3[0] = e1[1] * e2[2] - e1[2] * e2[1];
+    e3[1] = e1[2] * e2[0] - e1[0] * e2[2];
+    e3[2] = e1[0] * e2[1] - e1[1] * e2[0];
+    R[0] = e1[0]; R[3] = e1[1]; R[6] = e1[2];
+    R[1] = e2[0]; R[4] = e2[1]; R[7] = e2[2];
+    R[2] = e3[0]; R[5] = e3[1]; R[8] = e3[2];
+    return 1;
+}
+
+static void sm_rotvec(const double A[9], const double B[9], double w[3])
+{
+    double M[9], tr, th, s;
+    int i, j, k;
+    for (i = 0; i < 3; i++) {
+        for (j = 0; j < 3; j++) {
+            double x = 0.0;
+            for (k = 0; k < 3; k++) {
+                x += B[3 * i + k] * A[3 * j + k];
+            }
+            M[3 * i + j] = x;
+        }
+    }
+    tr = M[0] + M[4] + M[8];
+    th = acos(fmax(-1.0, fmin(1.0, 0.5 * (tr - 1.0))));
+    s = sin(th);
+    if (th < 1e-9) {
+        w[0] = 0.5 * (M[7] - M[5]); w[1] = 0.5 * (M[2] - M[6]); w[2] = 0.5 * (M[3] - M[1]);
+        return;
+    }
+    if (s < 1e-6) {
+        w[0] = th; w[1] = 0.0; w[2] = 0.0;
+        return;
+    }
+    w[0] = (M[7] - M[5]) * th / (2.0 * s);
+    w[1] = (M[2] - M[6]) * th / (2.0 * s);
+    w[2] = (M[3] - M[1]) * th / (2.0 * s);
+}
+static int sm_vmap(sm_char *c, const sa1_meshbuf *b, const sa1_render *r)
+{
+    uint32_t t, k, nt;
+    if (b == NULL || b->idx == NULL || b->node_v == NULL || b->node_model == NULL || b->node_fl == NULL || b->lpos == NULL) {
+        return 0;
+    }
+    if (c->vmap_buf == b && c->vmap_gen == r->generation) {
+        return 1;
+    }
+    if (b->nv > c->vmap_cap) {
+        c->vmap = (uint32_t *)realloc(c->vmap, (size_t)b->nv * sizeof(uint32_t));
+        c->vmap_cap = b->nv;
+    }
+    for (t = 0; t < b->nv; t++) {
+        c->vmap[t] = 0xFFFFFFFFu;
+    }
+    nt = b->nt < r->num_triangles ? b->nt : r->num_triangles;
+    for (t = 0; t < nt; t++) {
+        for (k = 0; k < 3u; k++) {
+            uint32_t v = b->idx[3u * t + k];
+            if (v < b->nv && c->vmap[v] == 0xFFFFFFFFu) {
+                c->vmap[v] = 3u * t + k;
+            }
+        }
+    }
+    c->vmap_buf = b;
+    c->vmap_gen = r->generation;
+    return 1;
+}
+
+static int sm_vpos(const sm_char *c, const sa1_render *r, uint32_t v, double out[3])
+{
+    uint32_t q;
+    if (v >= c->vmap_cap || (q = c->vmap[v]) == 0xFFFFFFFFu) {
+        return 0;
+    }
+    out[0] = (double)r->positions[3u * q] / 4.0;
+    out[1] = (double)r->positions[3u * q + 1u] / 4.0;
+    out[2] = (double)r->positions[3u * q + 2u] / 4.0;
+    return 1;
+}
+
+static sa1k_test_info *g_sm_ti;
+static long g_sm_planted, g_sm_posed;     /* JS3: the first spec's sa1k_frame tallies over the runs */
+
+/* one character's frame, right after its sa1_character_render(-1) */
+static void sm_measure(sm_char *c, const sa1_render *r, const sa1k_char *sc, int cls, double dt, int fno)
+{
+    sm_acc *A = &c->acc[cls];
+    uint32_t i, k, n = 0, m;
+    double cz = 0.0, low = 1e30, rp[3];
+    int newpair, slot;
+    float *sp;
+    if (r == NULL) {
+        return;
+    }
+    A->frames++;
+    rp[0] = r->position[0] / 4.0;
+    rp[1] = r->position[1] / 4.0;
+    rp[2] = r->position[2] / 4.0;
+    newpair = !c->have_prev || r->generation != c->gen_prev;
+    if (c->have_prev && !newpair && r->alpha < c->alpha_prev - 1e-6f) {
+        A->aback++;
+    }
+    for (i = 0; r->draws != NULL && i < r->num_draws; i++) {
+        if (sm_is_body(&r->draws[i], c->skin)) {
+            n += 3u * r->draws[i].count;
+        }
+    }
+    slot = c->sk % 3;
+    sp = c->soup[slot] = (float *)realloc(c->soup[slot], (size_t)(n ? n : 1u) * 3u * sizeof(float));
+    c->nsoup[slot] = n;
+    c->sdt[slot] = dt;
+    m = 0;
+    for (i = 0; r->draws != NULL && i < r->num_draws; i++) {
+        const sa1_draw *d = &r->draws[i];
+        if (!sm_is_body(d, c->skin)) {
+            continue;
+        }
+        for (k = 0; k < 3u * d->count; k++, m++) {
+            const float *v = r->positions + 9u * d->first + 3u * k;
+            double z = (double)v[2] / 4.0;
+            sp[3u * m] = (float)(v[0] / 4.0 - rp[0]);
+            sp[3u * m + 1u] = (float)(v[1] / 4.0 - rp[1]);
+            sp[3u * m + 2u] = (float)(z - rp[2]);
+            cz += z;
+            low = z < low ? z : low;
+        }
+    }
+    c->sk++;
+    if (c->sk >= 3 && n > 0u && c->nsoup[(c->sk - 2) % 3] == n && c->nsoup[(c->sk - 3) % 3] == n) {
+        const float *x2 = c->soup[(c->sk - 1) % 3], *x1 = c->soup[(c->sk - 2) % 3], *x0 = c->soup[(c->sk - 3) % 3];
+        double dt2 = c->sdt[(c->sk - 1) % 3], dt1 = c->sdt[(c->sk - 2) % 3], ss = 0.0, mx01 = 0.0, mx12 = 0.0;
+        for (i = 0; i < 3u * n; i++) {
+            double d01 = (double)x1[i] - x0[i], d12 = (double)x2[i] - x1[i], a = (d12 / dt2 - d01 / dt1) / (0.5 * (dt1 + dt2));
+            ss += a * a;
+            mx01 = fabs(d01) > mx01 ? fabs(d01) : mx01;
+            mx12 = fabs(d12) > mx12 ? fabs(d12) : mx12;
+        }
+        A->v_ss += ss / (double)n;
+        A->v_n++;
+        if (mx01 < 1e-7 && mx12 > 1e-3 && c->smax_prev > 1e-3) {
+            A->holds++;
+        }
+        c->smax_prev = mx01;
+    }
+    if (n > 0u) {
+        cz /= (double)n;
+        c->cz[2] = c->cz[1];
+        c->cz[1] = c->cz[0];
+        c->cz[0] = cz;
+        c->czdt[2] = c->czdt[1];
+        c->czdt[1] = c->czdt[0];
+        c->czdt[0] = dt;
+        c->czn++;
+        if (c->czn >= 3) {
+            double d1 = c->cz[1] - c->cz[2], d2 = c->cz[0] - c->cz[1], a = (d2 / c->czdt[0] - d1 / c->czdt[1]) / (0.5 * (c->czdt[0] + c->czdt[1]));
+            A->z_ss += a * a;
+            A->z_n++;
+            if (fabs(d1) > 0.005 && fabs(d2) > 0.005 && (d1 > 0.0) != (d2 > 0.0)) {
+                A->zig++;
+            }
+        }
+    } else {
+        c->czn = 0;
+    }
+    c->low = n > 0u ? low : 1e30;
+#if defined(SA1_API_SKIN_SMOOTH)
+    /* each drawn part of the skin (the last pair's meshbuf), its centroid and turn as drawn */
+    if (c->skin && sc != NULL) {
+        const sa1_meshbuf *b;
+        sa1k_test_get(sc, g_sm_ti);
+        b = g_sm_ti->buf;
+        if (sm_vmap(c, b, r)) {
+            for (k = 0; k < b->nn; k++) {
+                uint32_t v0 = b->node_v[2u * k], nv = b->node_v[2u * k + 1u], occ = 0, j, cnt = 0;
+                double cc[3] = { 0.0, 0.0, 0.0 }, P[3][3], R[9];
+                sm_part *pt;
+                int pi = -1, ok = 1;
+                if ((b->node_fl[k] & (SA1_NODE_SHADOW | SA1_NODE_OBJECT | SA1_NODE_FADE | SA1_NODE_SKIN_GLOW)) || nv < 4u || v0 + nv > b->nv ||
+                    sa1k_part_mesh(sc, b->node_model[k]) < 0) {
+                    continue;
+                }
+                for (j = 0; j < k; j++) {
+                    occ += b->node_model[j] == b->node_model[k];
+                }
+                for (j = 0; j < (uint32_t)c->np; j++) {
+                    if (c->parts[j].model == b->node_model[k] && c->parts[j].occ == occ) {
+                        pi = (int)j;
+                        break;
+                    }
+                }
+                if (pi < 0) {
+                    if (c->np >= SM_MAXP) {
+                        continue;
+                    }
+                    pi = c->np++;
+                    memset(&c->parts[pi], 0, sizeof c->parts[pi]);
+                    c->parts[pi].model = b->node_model[k];
+                    c->parts[pi].occ = occ;
+                    c->parts[pi].seen = -10;
+                }
+                pt = &c->parts[pi];
+                if (pt->nv != nv) {
+                    const float *lp = b->lpos + 3u * v0;
+                    double best = -1.0, b2 = -1.0, e[3], q[3], l;
+                    pt->nv = nv;
+                    pt->an[0] = 0;
+                    pt->an[1] = 1;
+                    pt->an[2] = 2;
+                    pt->hn = 0;
+                    for (j = 1; j < nv; j++) {
+                        double dx = lp[3 * j] - lp[0], dy = lp[3 * j + 1] - lp[1], dz = lp[3 * j + 2] - lp[2], dd = dx * dx + dy * dy + dz * dz;
+                        if (dd > best) {
+                            best = dd;
+                            pt->an[1] = (int32_t)j;
+                        }
+                    }
+                    e[0] = lp[3 * pt->an[1]] - lp[0];
+                    e[1] = lp[3 * pt->an[1] + 1] - lp[1];
+                    e[2] = lp[3 * pt->an[1] + 2] - lp[2];
+                    l = sm_len(e);
+                    if (l > 0.0) {
+                        e[0] /= l; e[1] /= l; e[2] /= l;
+                    }
+                    for (j = 1; j < nv; j++) {
+                        double d0 = (lp[3 * j] - lp[0]) * e[0] + (lp[3 * j + 1] - lp[1]) * e[1] + (lp[3 * j + 2] - lp[2]) * e[2];
+                        q[0] = lp[3 * j] - lp[0] - d0 * e[0];
+                        q[1] = lp[3 * j + 1] - lp[1] - d0 * e[1];
+                        q[2] = lp[3 * j + 2] - lp[2] - d0 * e[2];
+                        if (sm_len(q) > b2) {
+                            b2 = sm_len(q);
+                            pt->an[2] = (int32_t)j;
+                        }
+                    }
+                }
+                for (j = 0; j < nv; j++) {
+                    double x[3];
+                    if (!sm_vpos(c, r, v0 + j, x)) {
+                        continue;
+                    }
+                    cc[0] += x[0];
+                    cc[1] += x[1];
+                    cc[2] += x[2];
+                    cnt++;
+                }
+                if (cnt == 0u) {
+                    continue;
+                }
+                cc[0] = cc[0] / cnt - rp[0];
+                cc[1] = cc[1] / cnt - rp[1];
+                cc[2] = cc[2] / cnt - rp[2];
+                for (j = 0; j < 3u; j++) {
+                    ok &= sm_vpos(c, r, v0 + (uint32_t)pt->an[j], P[j]);
+                }
+                if (!ok || !sm_frame3(P[0], P[1], P[2], R)) {
+                    pt->hn = 0;
+                    continue;
+                }
+                if (pt->seen == fno - 1 && pt->hn >= 1) {
+                    double dc[3], vn[3], wv[3], wn[3];
+                    sm_sub(cc, pt->c, dc);
+                    sm_rotvec(pt->R, R, wv);
+                    vn[0] = dc[0] / dt; vn[1] = dc[1] / dt; vn[2] = dc[2] / dt;
+                    wn[0] = wv[0] / dt; wn[1] = wv[1] / dt; wn[2] = wv[2] / dt;
+                    if (pt->hn >= 2) {
+                        double h = 0.5 * (dt + pt->dt), a[3], aw[3];
+                        a[0] = (vn[0] - pt->v[0]) / h; a[1] = (vn[1] - pt->v[1]) / h; a[2] = (vn[2] - pt->v[2]) / h;
+                        aw[0] = (wn[0] - pt->w[0]) / h; aw[1] = (wn[1] - pt->w[1]) / h; aw[2] = (wn[2] - pt->w[2]) / h;
+                        A->p_ss += a[0] * a[0] + a[1] * a[1] + a[2] * a[2];
+                        A->p_n++;
+                        A->a_ss += aw[0] * aw[0] + aw[1] * aw[1] + aw[2] * aw[2];
+                        A->a_n++;
+                    }
+                    memcpy(pt->v, vn, sizeof vn);
+                    memcpy(pt->w, wn, sizeof wn);
+                    pt->dt = dt;
+                    pt->hn++;
+                } else {
+                    pt->hn = 1;
+                }
+                memcpy(pt->c, cc, sizeof cc);
+                memcpy(pt->R, R, sizeof R);
+                pt->seen = fno;
+            }
+        }
+        if (newpair && g_sm_ti->plant_resets > c->resets_seen) {
+            A->resets += (long)(g_sm_ti->plant_resets - c->resets_seen);
+        }
+        c->resets_seen = g_sm_ti->plant_resets;
+    }
+#else
+    (void)sc;
+    (void)fno;
+#endif
+    c->alpha_prev = r->alpha;
+    c->gen_prev = r->generation;
+    c->have_prev = 1;
+}
+
+static double sm_rms(double ss, long n)
+{
+    return n > 0 ? sqrt(ss / (double)n) : 0.0;
+}
+
+static double sm_ratio(double a, double b)
+{
+    return b > 1e-12 ? a / b : (a > 1e-12 ? 99.0 : 1.0);
+}
+
+/* the U model's frame time (gsa1_100_jitter.md 5.2: the beta 1b session's histogram, K3:1360), a fixed LCG */
+static uint32_t g_sm_lcg;
+static double sm_rand(void)
+{
+    g_sm_lcg = g_sm_lcg * 1664525u + 1013904223u;
+    return (double)(g_sm_lcg >> 8) / 16777216.0;
+}
+
+static float sm_dt(int hz)
+{
+    double u, v, ms;
+    if (hz > 0) {
+        return (float)(1.0 / (double)hz);
+    }
+    u = sm_rand();
+    v = sm_rand();
+    if (u < 0.388) {
+        ms = 16.4 + 0.4 * v;
+    } else if (u < 0.791) {
+        ms = 16.8 + 3.3 * v;
+    } else if (u < 0.939) {
+        ms = 20.1 + 5.0 * v;
+    } else if (u < 0.976) {
+        ms = 25.1 + 8.3 * v;
+    } else {
+        ms = 33.4 + 26.6 * v;
+    }
+    return (float)(ms / 1000.0);
+}
+
+/* jit-measure's script (sadc build/research/jitter/measure/probe/jm_common.h), by pair */
+static const int k_sm_seg_end[12] = { 30, 90, 150, 210, 250, 290, 360, 380, 420, 440, 500, 540 };
+static int sm_seg_of(int p)
+{
+    int s;
+    for (s = 0; s < 12; s++) {
+        if (p < k_sm_seg_end[s]) {
+            return s;
+        }
+    }
+    return 11;
+}
+
+static void sm_input(int p, sa1_input *in, int *sprint)
+{
+    memset(in, 0, sizeof *in);
+    in->struct_size = sizeof *in;
+    *sprint = 0;
+    switch (sm_seg_of(p)) {
+    case 1:
+    case 2:
+        in->stick_y = (float)(0.2 + 0.8 * (double)(p - 30) / 120.0);
+        break;
+    case 3:
+        in->stick_y = 1.0f;
+        break;
+    case 4:
+        in->stick_y = 1.0f;
+        *sprint = 1;
+        break;
+    case 6: {
+        double th = 6.283185307179586 * (double)(p - 290) / 70.0;
+        in->stick_x = (float)sin(th);
+        in->stick_y = (float)cos(th);
+        break;
+    }
+    case 8:
+        in->stick_y = 0.5f;
+        if (p >= 382 && p < 390) {
+            in->buttons = SA1_BUTTON_JUMP;
+        }
+        break;
+    case 10:
+        if (p >= 445 && p < 480) {
+            in->buttons = SA1_BUTTON_ACTION;
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+/* the rows of 5.1: by the script's phase where it is one (the spawn's fall and landing with the jump's), else by the drawn row; outside rows 0-13 "other" */
+static int sm_class(int seg, int32_t row, int p)
+{
+    if (p < 20 || seg == 8 || (seg == 9 && p < k_sm_seg_end[8] + 10)) {
+        return 6;       /* the spawn's fall and landing, the jump and its landing */
+    }
+    if (seg == 10 || (seg == 11 && p < k_sm_seg_end[10] + 10)) {
+        return 7;       /* the spin dash, its roll and its end */
+    }
+    if (row < 0 || row > 13) {
+        return SM_OTHER;
+    }
+    if (seg == 6) {
+        return 4;
+    }
+    if (seg == 5 || seg == 7) {
+        return 5;
+    }
+    if (row <= 8) {
+        return 0;
+    }
+    if (row == 9) {
+        return 1;
+    }
+    if (row == 10 || row == 11) {
+        return 2;
+    }
+    return 3;
+}
+typedef struct sm_spec {
+    const char *label;
+    const sa1_skin_desc *skin;      /* NULL: plain Sonic */
+    int32_t anim;                   /* SA1_COPT_SKIN_ANIM after the create, -1: the create's */
+    int floor;
+    double gain;                    /* sa1k_test_tune (0: libsa1's) */
+    int32_t mode, repose;
+    int32_t band_on;
+    double lo, hi, zd, zk;
+} sm_spec;
+
+/* one run of the script at hz (0: U); C[ns] filled; ref: the spec whose drawn row classes the frames (a skin); plain: plain Sonic's (the default feet's reference) */
+static int sm_run(const sm_spec *spec, int ns, int hz, sm_char *C, int ref, int plain, sm_vec *phase_out)
+{
+    const sa1_render *R[16];
+    double tsec = 0.0;
+    int i, f = 0, row_prev = -1, ok = 1;
+    uint32_t posed_prev = 0;
+    for (i = 0; i < ns && i < 16; i++) {
+        sa1_character_desc d;
+        sa1_character_id id = 0;
+        memset(&d, 0, sizeof d);
+        d.struct_size = sizeof d;
+        d.kind = SA1_CHAR_SONIC;
+        d.flags = SA1_CREATE_WORLD | (spec[i].skin != NULL ? SA1_CREATE_SKIN : 0u);
+        d.position[0] = 1024.0f;     /* inside a floor square (at the scene's vertex 0, 0 the walk's first pairs fell 2.8 units through it, rows 18) */
+        d.position[1] = 1024.0f;
+        d.position[2] = 40.0f;
+        d.skin = spec[i].skin;
+        if (sa1_character_create_ex(g_ctx, &d, &id) != SA1_OK || id == 0) {
+            printf("  JS create %s: %s\n", spec[i].label, sa1_last_error(g_ctx));
+            ok = 0;
+        }
+        if (spec[i].skin != NULL && id != 0 && spec[i].anim >= 0) {
+            sa1_character_set_option(g_ctx, id, SA1_COPT_SKIN_ANIM, spec[i].anim);
+        }
+#if defined(SA1_API_SKIN_SMOOTH)
+        if (spec[i].skin != NULL && id != 0) {
+            sa1k_test_tune(sa1k_char_of(g_ctx, id), spec[i].gain, spec[i].mode, spec[i].repose);
+            if (spec[i].band_on) {
+                sa1k_test_tune_band(sa1k_char_of(g_ctx, id), 1, spec[i].lo, spec[i].hi);
+            }
+            if (spec[i].zd > 0.0 || spec[i].zk > 0.0) {
+                sa1k_test_tune_z(sa1k_char_of(g_ctx, id), spec[i].zd, spec[i].zk);
+            }
+            if (getenv("SKIN_TEST_STILL") != NULL) {
+                sa1k_test_tune_still(sa1k_char_of(g_ctx, id), atof(getenv("SKIN_TEST_STILL")));
+            }
+            if (i == 0 && getenv("SKIN_TEST_G0") != NULL) {
+                sa1k_test_tune(sa1k_char_of(g_ctx, id), atof(getenv("SKIN_TEST_G0")), spec[i].mode, spec[i].repose);
+            }
+        }
+#endif
+        sm_init(&C[i], spec[i].label, id, spec[i].skin != NULL, spec[i].floor);
+        R[i] = NULL;
+    }
+    g_sm_lcg = 12345u;
+    while (ok) {
+        sa1_input in;
+        int sprint, p = (int)(tsec * 30.0 + 1e-9), seg, cls, ground;
+        int32_t row;
+        float dt;
+        sa1k_char *rs;
+        if (p >= SM_PAIRS) {
+            break;
+        }
+        seg = sm_seg_of(p);
+        sm_input(p, &in, &sprint);
+        dt = sm_dt(hz);
+        for (i = 0; i < ns; i++) {
+            if (sprint) {
+                s6_speed(C[i].id, 5.6f);
+            }
+            sa1_character_tick(g_ctx, C[i].id, &in, dt, NULL, NULL);
+        }
+        tsec += dt;
+        rs = sa1k_char_of(g_ctx, C[ref].id);
+        sa1k_test_get(rs, g_sm_ti);
+        row = g_sm_ti->drive_row;
+        cls = sm_class(seg, row, p);
+        for (i = 0; i < ns; i++) {
+            sa1_character_render(g_ctx, C[i].id, -1.0f, &R[i]);
+        }
+        ground = R[plain] != NULL && row >= 0 && row <= 13 && row_prev >= 0 && row_prev <= 13 && R[plain]->position[2] / 4.0f < 0.03f;
+        for (i = 0; i < ns; i++) {
+            const sa1_render *r = R[i];
+            int newpair = r != NULL && (!C[i].have_prev || r->generation != C[i].gen_prev);
+            float al = r != NULL ? r->alpha : 0.0f;
+            uint32_t gen = r != NULL ? r->generation : 0u;
+            sm_acc *A = &C[i].acc[cls];
+            sm_measure(&C[i], r, C[i].skin ? sa1k_char_of(g_ctx, C[i].id) : NULL, cls, (double)dt, f);
+            if (r == NULL) {
+                continue;
+            }
+            if (C[i].low < 1e29 && ground) {
+                A->low_min = C[i].low < A->low_min ? C[i].low : A->low_min;
+                A->low_max = C[i].low > A->low_max ? C[i].low : A->low_max;
+            }
+            if (newpair) {
+                const sa1_render *r1 = NULL;
+                double L;
+                sa1_character_render(g_ctx, C[i].id, 1.0f, &r1);
+                L = sm_low(r1, C[i].skin);
+                if (C[i].Ln >= 1 && gen == C[i].L1_gen + 1u) {
+                    C[i].L0 = C[i].L1;
+                    C[i].Ln++;
+                } else {
+                    C[i].Ln = 1;
+                }
+                C[i].L1 = L;
+                C[i].L1_gen = gen;
+                if (ground && L < 1e29) {
+                    sm_push(&A->pairlow, L);
+                    A->pairs++;
+                }
+#if defined(SA1_API_SKIN_SMOOTH)
+                if (i == 0 && hz == 60 && getenv("SKIN_TEST_TRACE") != NULL) {
+                    sa1k_test_get(sa1k_char_of(g_ctx, C[i].id), g_sm_ti);
+                    printf("  trace p %d row %d cls %d T %+.4f S %+.4f low %+.4f reset %d\n", p, (int)row, cls, g_sm_ti->plant_t, g_sm_ti->plant_s, L, (int)g_sm_ti->plant_reset_last);
+                }
+                if (i == 2 && hz == 60 && getenv("SKIN_TEST_TRACE") != NULL) {
+                    sa1_state_ex x;
+                    state_of(C[i].id, &x);
+                    printf("  trace-s p %d row %d sonic low %+.4f ground %d rootz %+.4f\n", p, (int)row, L, (x.flags & SA1_STATE_ON_GROUND) != 0u, (double)r1->position[2] / 4.0);
+                }
+#endif
+            }
+            if (ground && C[i].Ln >= 2 && gen == C[i].L1_gen && al > 0.0f && al < 1.0f && C[i].low < 1e29 && C[i].L0 < 1e29 && C[i].L1 < 1e29) {
+                double sag = C[i].low - (C[i].L0 + (double)al * (C[i].L1 - C[i].L0));
+                A->sag_min = sag < A->sag_min ? sag : A->sag_min;
+                A->sag_max = sag > A->sag_max ? sag : A->sag_max;
+            }
+        }
+        if (ground) {
+            for (i = 0; i < ns; i++) {
+                if (C[i].skin && !C[i].floor && C[i].low < 1e29 && C[plain].low < 1e29) {
+                    sm_push(&C[i].acc[cls].dlow, C[i].low - C[plain].low);
+                }
+            }
+        }
+#if defined(SA1_API_SKIN_SMOOTH)
+        /* (fix-plant's diagnostics: per frame, Mecha / his NO_PLANT / plain Sonic, the plant's T and S; SKIN_TEST_DUMP=<file>) */
+        if (getenv("SKIN_TEST_DUMP") != NULL && ns >= 3) {
+            static FILE *dfp;
+            if (dfp == NULL) {
+                dfp = fopen(getenv("SKIN_TEST_DUMP"), "w");
+            }
+            if (dfp != NULL && R[0] != NULL && R[1] != NULL && R[2] != NULL) {
+                sa1k_test_get(sa1k_char_of(g_ctx, C[0].id), g_sm_ti);
+                fprintf(dfp, "F %d %d %d %.9f %.6f %u %u %d %d %.6f %.6f %.6f %.6f %.6f %.6f %.6f %u\n", hz, f, p, (double)dt, (double)R[1]->alpha, R[0]->generation,
+                        R[1]->generation, cls, ground, C[1].cz[0], C[1].low, C[0].cz[0], C[0].low, C[2].cz[0], C[2].low, g_sm_ti->plant_t, g_sm_ti->plant_resets);
+                fprintf(dfp, "Q %d %d %.6f %.6f %.6f %d\n", hz, f, g_sm_ti->plant_s, (double)R[0]->position[2] / 4.0, (double)R[2]->position[2] / 4.0, (int)row);
+            }
+        }
+#endif
+#if defined(SA1_API_SKIN_SMOOTH)
+        if (phase_out != NULL) {
+            /* JS4: the first spec's drawn phase on each frame posed again (a run of them ends at a frame that was not) */
+            sa1k_char *s0 = sa1k_char_of(g_ctx, C[0].id);
+            sa1k_test_get(s0, g_sm_ti);
+            if ((uint32_t)g_sm_ti->frames_posed > posed_prev) {
+                sm_push(phase_out, g_sm_ti->frame_ph);
+            } else if (phase_out->n > 0 && phase_out->v[phase_out->n - 1] >= 0.0) {
+                sm_push(phase_out, -1.0);
+            }
+            posed_prev = (uint32_t)g_sm_ti->frames_posed;
+        }
+#else
+        (void)posed_prev;
+        (void)phase_out;
+#endif
+        row_prev = row;
+        f++;
+    }
+    if (C[0].skin && C[0].id) {
+        sa1k_test_get(sa1k_char_of(g_ctx, C[0].id), g_sm_ti);
+        g_sm_planted += g_sm_ti->frames_planted;
+        g_sm_posed += g_sm_ti->frames_posed;
+    }
+    for (i = 0; i < ns; i++) {
+        if (C[i].id) {
+            sa1_character_destroy(g_ctx, C[i].id);
+        }
+    }
+    return ok;
+}
+
+/* the class sums of one character over the classes in mask */
+typedef struct sm_sum {
+    double z, v, p, a;
+    long zig, holds, frames, aback, resets, pairs;
+} sm_sum;
+
+static void sm_sum_of(const sm_char *c, int cls, sm_sum *s)
+{
+    const sm_acc *A = &c->acc[cls];
+    s->z = sm_rms(A->z_ss, A->z_n);
+    s->v = sm_rms(A->v_ss, A->v_n);
+    s->p = sm_rms(A->p_ss, A->p_n);
+    s->a = sm_rms(A->a_ss, A->a_n);
+    s->zig = A->zig;
+    s->holds = A->holds;
+    s->frames = A->frames;
+    s->aback = A->aback;
+    s->resets = A->resets;
+    s->pairs = A->pairs;
+}
+#define SM_M_PLANT   (SA1_SKIN_ANIM_FLY | SA1_SKIN_ANIM_GLOW | SA1_SKIN_ANIM_TRAIL | SA1_SKIN_ANIM_PACE(100))      /* G-SA1's Mecha: 25613 */
+
+/* jit-measure M 3.1 (beta 1b as installed / plant off / push off; z against plain Sonic): Mecha's, -1: not measured there */
+static const double k_b1b_mecha[SM_RATES][2][3] = {
+    { { 3.01, 1.24, 2.00 }, { 2.75, 1.56, 1.45 } },     /* 60 Hz: jog 10-11, run 12-13 */
+    { { -1, -1, -1 }, { -1, -1, -1 } },
+    { { -1, -1, -1 }, { -1, -1, -1 } },
+    { { -1, -1, -1 }, { -1, -1, -1 } },
+    { { 5.06, 1.31, 2.08 }, { 5.85, 1.45, 1.43 } },     /* 144 Hz */
+    { { -1, -1, -1 }, { -1, -1, -1 } },
+    { { -1, -1, -1 }, { 3.48, 1.59, 1.53 } },           /* uneven (M's U2, 55.8 fps; this test's U is the owner's histogram, about 52 fps) */
+};
+
+static void test_js_mecha(void)
+{
+    sm_spec spec[8];
+    int ns = 3, k, cls, tune = getenv("SKIN_TEST_TUNE") != NULL;
+    int gj1_bad = 0, gj1_n = 0, gj2_bad = 0, gj3_bad = 0, reset_bad = 0, gc_bad = 0, gc_n = 0, gj4_bad = 0, gc_hard_bad = 0, gc_rv_lift = 0;
+    double gj1_worst = 0.0, gc_worst_mean = -1e30, gc_worst_p95 = -1e30, gj4_worst = 0.0;
+    sm_vec ph;
+    sm_char *C = (sm_char *)calloc(8, sizeof(sm_char));
+    printf("JS1-JS4 (jit-plant) Mecha Sonic frame by frame as Garry's Mod calls libsa1 (tick(dt), render(-1)), against himself with NO_PLANT and plain Sonic in lockstep\n");
+    memset(&ph, 0, sizeof ph);
+    g_sm_ti = (sa1k_test_info *)malloc(sizeof *g_sm_ti);
+    memset(spec, 0, sizeof spec);
+    spec[0].label = "Mecha";
+    spec[0].skin = &g_mecha;
+    spec[0].anim = (int32_t)SM_M_PLANT;
+    spec[0].floor = 1;
+    spec[1].label = "Mecha NO_PLANT";
+    spec[1].skin = &g_mecha;
+    spec[1].anim = (int32_t)(SM_M_PLANT | SA1_SKIN_ANIM_NO_PLANT);
+    spec[2].label = "plain Sonic";
+    if (tune) {
+        /* the lane's tuning runs (SKIN_TEST_TUNE=1): the re-pose of beta 1b (the line between the two phases) and none (render_interp's chords), the follower's gain, the envelope */
+        /* (the lane's tuning: the tracker's alpha 0.3; the plan's two stages at g 0.4 and 0.6; the envelope; and the pin of beta 1b without its push) */
+        static const double gs[4] = { 0.25, 0.6, 0.2, 0.0 };
+        static const int32_t gm[4] = { 0, 0, 1, 2 };
+        static const char *const gl[4] = { "g 0.25", "g 0.6", "alpha-beta 0.2", "envelope" };
+        int t2 = atoi(getenv("SKIN_TEST_TUNE"));
+        for (k = 0; k < 4; k++) {
+            spec[3 + k] = spec[0];
+            spec[3 + k].label = gl[k];
+            spec[3 + k].gain = gs[k];
+            spec[3 + k].mode = gm[k];
+        }
+        spec[7] = spec[0];
+        spec[7].label = t2 == 3 ? "re-pose cubic" : "g 1 (pin)";
+        spec[7].gain = t2 == 3 ? 0.0 : 1.0;
+        spec[7].mode = 0;
+        spec[7].repose = t2 == 3 ? 1 : 0;
+        ns = 8;
+        if (getenv("SKIN_TEST_TUNE2") != NULL) {
+            static char lab[5][48];
+            const char *q = getenv("SKIN_TEST_TUNE2");
+            for (k = 0; k < 5 && q && *q; k++) {
+                double g = 0, lo = 0, hi = 0, zd = 0, zk = 0;
+                int md = 0, on = 0, nn = 0;
+                if (sscanf(q, "%lf:%d:%d:%lf:%lf:%lf:%lf%n", &g, &md, &on, &lo, &hi, &zd, &zk, &nn) < 7) {
+                    break;
+                }
+                spec[3 + k] = spec[0];
+                snprintf(lab[k], sizeof lab[k], "g%.2f m%d b%.2f/%.2f d%.2f k%.2f", g, md, on ? lo : -1.0, on ? hi : -1.0, zd, zk);
+                spec[3 + k].zd = zd;
+                spec[3 + k].zk = zk;
+                spec[3 + k].label = lab[k];
+                spec[3 + k].gain = g;
+                spec[3 + k].mode = md;
+                spec[3 + k].band_on = on;
+                spec[3 + k].lo = lo;
+                spec[3 + k].hi = hi;
+                q += nn;
+                if (*q == ';') {
+                    q++;
+                }
+            }
+        }
+    }
+    g_sm_planted = g_sm_posed = 0;
+    for (k = 0; k < SM_RATES; k++) {
+        int hz = k_sm_hz[k], i;
+        char rate[16];
+        sm_sum jo, jn;
+        double fz, fp, fa;
+        snprintf(rate, sizeof rate, hz ? "%d Hz" : "U", hz);
+        memset(C, 0, 8 * sizeof(sm_char));
+        if (!sm_run(spec, ns, hz, C, 1, 2, NULL)) {
+            CHECK(0, "JS1 the run at %s", rate);
+            break;
+        }
+        /* GJ1's floor, at a stand only (rows 0-8 with the root still: there NO_PLANT's own height jerk is 1-2 % of his jog's, down to 0.9 units/s2 after the jump's landing, and the
+           plant's settle onto the floor that the owner's answer 45 asks for makes a ratio of two tiny numbers): 2 % of plain Sonic's own jog (z) and of Mecha's NO_PLANT jog (p, a)
+           at this rate; every other row strictly at 1.10 x NO_PLANT (fix-plant: the lane's floor was in every row, the walk included) */
+        sm_sum_of(&C[2], 2, &jo);
+        sm_sum_of(&C[1], 2, &jn);
+        fz = 0.02 * jo.z;
+        fp = 0.02 * jn.p;
+        fa = 0.02 * jn.a;
+        for (cls = 0; cls < SM_ROWS; cls++) {
+            sm_sum m, n, s, x;
+            double zr, pr, ar;
+            char extra[512];
+            int e = 0;
+            sm_sum_of(&C[0], cls, &m);
+            sm_sum_of(&C[1], cls, &n);
+            sm_sum_of(&C[2], cls, &s);
+            if (m.frames < 20) {
+                continue;
+            }
+            zr = sm_ratio(m.z, n.z);
+            pr = sm_ratio(m.p, n.p);
+            ar = sm_ratio(m.a, n.a);
+            extra[0] = '\0';
+            for (i = 3; i < ns; i++) {
+                sm_sum_of(&C[i], cls, &x);
+                e += snprintf(extra + e, sizeof extra - (size_t)e, "; %s z %.2f p %.2f a %.2f", C[i].label, sm_ratio(x.z, n.z), sm_ratio(x.p, n.p), sm_ratio(x.a, n.a));
+                if (e >= (int)sizeof extra) {
+                    break;
+                }
+            }
+            printf("  info  JS1 %-6s %-10s Mecha / NO_PLANT: z %.3f p %.3f a %.3f | against plain Sonic: z Mecha %.2f NO_PLANT %.2f | zig %ld / %ld (Sonic) | holds %ld / %ld | resets %ld | z %.1f %.1f %.1f "
+                   "units/s2%s\n", rate, k_sm_row[cls], zr, pr, ar, sm_ratio(m.z, s.z), sm_ratio(n.z, s.z), m.zig, s.zig, m.holds, s.holds, m.resets, m.z, n.z, s.z, extra);
+            if ((cls == 2 || cls == 3) && k_b1b_mecha[k][cls - 2][0] > 0.0) {
+                printf("  info  JS1 %-6s %-10s beta 1b (jit-measure M 3.1, z against plain Sonic): as installed %.2f, plant off %.2f, push off %.2f; this build: Mecha %.2f, NO_PLANT %.2f\n", rate,
+                       k_sm_row[cls], k_b1b_mecha[k][cls - 2][0], k_b1b_mecha[k][cls - 2][1], k_b1b_mecha[k][cls - 2][2], sm_ratio(m.z, s.z), sm_ratio(n.z, s.z));
+            }
+            if (cls != SM_OTHER) {
+                double w = zr > pr ? zr : pr;
+                double fzc = cls == 0 ? fz : 0.0, fpc = cls == 0 ? fp : 0.0, fac = cls == 0 ? fa : 0.0;
+                int over_z = m.z > 1.10 * n.z + fzc, over_p = m.p > 1.10 * n.p + fpc, over_a = m.a > 1.10 * n.a + fac;
+                w = ar > w ? ar : w;
+#if !defined(SA1_API_SKIN_SMOOTH)
+                w = zr;     /* beta 1b's library: no part read-out, z only */
+                over_p = over_a = 0;
+#endif
+                gj1_n++;
+                if (over_z || over_p || over_a) {
+                    gj1_bad++;
+                    printf("  info  JS1 GJ1 over 1.10: %s %s (z %.3f p %.3f a %.3f)\n", rate, k_sm_row[cls], zr, pr, ar);
+                } else if (w > 1.10) {
+                    printf("  info  JS1 GJ1 %s %s: ratio %.3f over 1.10 but within the stand's floor (z %.1f against 1.10 x %.1f + %.1f units/s2)\n", rate, k_sm_row[cls], w, m.z, n.z, fzc);
+                }
+                gj1_worst = cls != 0 && w > gj1_worst ? w : gj1_worst;     /* the worst ratio of a row judged without the floor */
+                if (cls >= 1 && cls <= 4 && m.resets != 0) {
+                    reset_bad++;
+                }
+            }
+            if (cls == 3 && hz == 144 && (double)m.zig > 1.2 * (double)s.zig) {
+                gj2_bad++;
+            }
+            if (m.aback != 0 || (double)m.holds > (double)s.holds + 0.0005 * (double)m.frames) {
+                gj3_bad++;
+            }
+            /* GJ4 (Mecha): a in rows 9-11 against plain Sonic's (Mecha NO_PLANT's: the same nodes' turns), in rows 12-13 against his own NO_PLANT */
+            if ((cls == 1 || cls == 2 || cls == 3) && ar > 1.0 + (cls == 3 ? 0.01 : 0.10)) {
+                gj4_bad++;
+                gj4_worst = ar > gj4_worst ? ar : gj4_worst;
+            }
+            /* JS2, GC: the feet at pairs and between them against plain Sonic's own */
+            if (cls != SM_OTHER) {
+                sm_acc *A = &C[0].acc[cls], *S = &C[2].acc[cls], *N = &C[1].acc[cls];
+                double mean = sm_mean(&A->pairlow), p95 = sm_q(&A->pairlow, 0.95), p05 = sm_q(&A->pairlow, 0.05), pmax = sm_q(&A->pairlow, 1.0);
+                int bad, rv_lift, lift_bad;
+                if (A->pairlow.n < 5) {
+                    continue;
+                }
+                /* GC (gsa1_100_jitter.md 5.7 with its Review R.3 HIGH 1, the owner's answer 45; fix-plant): at pairs over the floor mean <= 0.15, p95 <= 0.35, max <= 0.60; between pairs no
+                   deeper than plain Sonic's own sag + 0.25 and no higher than his own lift + 0.25, or than Mecha's own with NO_PLANT + 0.02 where that is already higher (render_interp's
+                   chords of his legs between two pairs, the plant's shift being linear there: it adds none; only a per-frame correction would take it, which is the push J1 again) */
+                rv_lift = A->sag_max > S->sag_max + 0.25;
+                lift_bad = rv_lift && A->sag_max > N->sag_max + 0.02;
+                bad = mean > 0.15 || p95 > 0.35 || pmax > 0.60 || A->sag_min < S->sag_min - 0.25 || lift_bad;
+                gc_hard_bad += bad;
+                gc_rv_lift += rv_lift;
+                if (bad || rv_lift) {
+                    printf("  info  JS2 %-6s %-10s GC%s:%s%s%s%s%s%s\n", rate, k_sm_row[cls], bad ? " NOT met" : "", mean > 0.15 ? " mean" : "", p95 > 0.35 ? " p95 over 0.35" : "",
+                           pmax > 0.60 ? " max over 0.60" : "", A->sag_min < S->sag_min - 0.25 ? " deeper than Sonic's sag" : "", lift_bad ? " lift over Sonic's + 0.25 and NO_PLANT's own" : "",
+                           rv_lift && !lift_bad ? " the lift between pairs over plain Sonic's + 0.25 is his NO_PLANT's own (render_interp's chords)" : "");
+                }
+                printf("  info  JS2 %-6s %-10s Mecha's lowest point over the floor at %ld pairs: mean %+.3f p95 %+.3f p5 %+.3f (%+.3f..%+.3f); between pairs sag %+.3f..%+.3f (plain Sonic's "
+                       "%+.3f..%+.3f, Mecha NO_PLANT's %+.3f..%+.3f); every frame %+.3f..%+.3f (Sonic %+.3f..%+.3f)%s\n", rate, k_sm_row[cls], A->pairlow.n, mean, p95, p05, sm_q(&A->pairlow, 0.0),
+                       sm_q(&A->pairlow, 1.0), A->sag_min, A->sag_max, S->sag_min, S->sag_max, N->sag_min, N->sag_max, A->low_min, A->low_max, S->low_min, S->low_max, bad ? "  <- GC" : "");
+                for (i = 3; i < ns; i++) {
+                    sm_acc *X = &C[i].acc[cls];
+                    printf("  info  JS2 %-6s %-10s   %-14s mean %+.3f p95 %+.3f p5 %+.3f max %+.3f sag %+.3f..%+.3f\n", rate, k_sm_row[cls], C[i].label, sm_mean(&X->pairlow), sm_q(&X->pairlow, 0.95),
+                           sm_q(&X->pairlow, 0.05), sm_q(&X->pairlow, 1.0), X->sag_min, X->sag_max);
+                }
+                gc_n++;
+                gc_bad += bad;
+                gc_worst_mean = mean > gc_worst_mean ? mean : gc_worst_mean;
+                gc_worst_p95 = p95 > gc_worst_p95 ? p95 : gc_worst_p95;
+            }
+        }
+        for (i = 0; i < ns; i++) {
+            sm_free(&C[i]);
+        }
+    }
+    CHECK(gj1_n > 20 && gj1_bad == 0, "JS1 GJ1 Mecha's plant adds no jitter: z, p and a at most 1.10 x his own with NO_PLANT in every row class at 60-165 Hz and U (the stand: + 2 %% of the jog's "
+          "own, NO_PLANT standing still there) (%d of %d over; the worst ratio of every other row %.3f)", gj1_bad, gj1_n, gj1_worst);
+    CHECK(gj2_bad == 0 && gj3_bad == 0, "JS1 GJ2 reversals in rows 12-13 at 144 Hz at most 1.2 x plain Sonic's (%d over); GJ3 no alpha step backward, holds at most plain Sonic's + 0.05 %% (%d over)",
+          gj2_bad, gj3_bad);
+    CHECK(reset_bad == 0, "JS1 the plant's follower takes its target at once only on events: no reset in rows 9-13 or the turn at any rate (%d classes with one)", reset_bad);
+    printf("  info  JS1 GJ4 (Mecha: a in rows 9-11 at most 1.10 x plain Sonic's, in rows 12-13 at most his own NO_PLANT's, 1.01): %d classes over, the worst %.3f (reported, not a block: the Review's MEDIUM)\n",
+           gj4_bad, gj4_worst);
+    CHECK(gc_n > 20 && gc_hard_bad == 0, "JS2 GC Mecha's feet on the ground (rows 0-13), every row class at every rate: at pairs over the floor mean at most 0.15, p95 0.35, max 0.60 (beta 1 "
+          "floated +1.4); between pairs no deeper than plain Sonic's own sag + 0.25, no higher than his lift + 0.25 or than his own NO_PLANT's (%d of %d over; the worst mean %+.3f, p95 %+.3f; "
+          "%d classes lift over Sonic's + 0.25 as NO_PLANT does)", gc_hard_bad, gc_n, gc_worst_mean, gc_worst_p95, gc_rv_lift);
+#if defined(SA1_API_SKIN_SMOOTH)
+    CHECK(g_sm_planted == 0 && g_sm_posed == 0, "JS3 no push: Mecha's frames between two pairs planted by nothing (%ld) and not posed again (%ld): render_interp's own, as plain Sonic's; NO_PLANT's draws "
+          "byte for byte beta 1b's (JS5)", g_sm_planted, g_sm_posed);
+    {
+        /* JS4: F3a on the opt-in path (sa1k_test_tune repose 1: the jog posed again at a monotone cubic phase; libsa1's default draws render_interp's chords, MEASURED smoother) */
+        sm_spec sp4[3];
+        sm_char *C4 = (sm_char *)calloc(3, sizeof(sm_char));
+        memcpy(sp4, spec, sizeof sp4);
+        sp4[0].repose = 1;
+        sp4[0].label = "Mecha, re-pose cubic";
+        if (!sm_run(sp4, 3, 144, C4, 1, 2, &ph)) {
+            CHECK(0, "JS4 the run");
+        }
+        for (k = 0; k < 3; k++) {
+            sm_free(&C4[k]);
+        }
+        free(C4);
+    }
+#endif
+    {
+        /* JS4: the drawn phase of the frames posed again at 144 Hz */
+        long i, runs = 0, back = 0, big = 0, n = 0;
+        double worst_rel = 0.0;
+        for (i = 0; i < ph.n;) {
+            long j = i, q;
+            while (j < ph.n && ph.v[j] >= 0.0) {
+                j++;
+            }
+            if (j - i >= 8) {
+                runs++;
+                for (q = i + 2; q < j; q++) {
+                    double s1 = ph.v[q] - ph.v[q - 1], s0 = ph.v[q - 1] - ph.v[q - 2], win[15], med, rel;
+                    long a, b, c, w = 0, u, vv;
+                    s1 = s1 < -0.5 ? s1 + 1.0 : s1;
+                    s0 = s0 < -0.5 ? s0 + 1.0 : s0;
+                    a = q - 7 < i + 1 ? i + 1 : q - 7;
+                    b = q + 7 >= j ? j - 1 : q + 7;
+                    for (c = a; c <= b && w < 15; c++) {
+                        double st = ph.v[c] - ph.v[c - 1];
+                        win[w++] = st < -0.5 ? st + 1.0 : st;
+                    }
+                    for (u = 1; u < w; u++) {
+                        for (vv = u; vv > 0 && win[vv - 1] > win[vv]; vv--) {
+                            double tt = win[vv];
+                            win[vv] = win[vv - 1];
+                            win[vv - 1] = tt;
+                        }
+                    }
+                    med = w > 0 ? win[w / 2] : s1;
+                    back += s1 < -1e-9;
+                    big += med > 0.0 && s1 > 1.5 * med + 1e-6;
+                    rel = med > 0.0 ? fabs(s1 - s0) / med : 0.0;
+                    worst_rel = rel > worst_rel ? rel : worst_rel;
+                    n++;
+                }
+            }
+            i = j + 1;
+        }
+#if defined(SA1_API_SKIN_SMOOTH)
+        CHECK(runs >= 1 && n > 100 && back == 0 && big == 0, "JS4 F3a (opt-in) the jog's phase on the frames posed again at 144 Hz (%ld runs, %ld frames): %ld steps backward, %ld over 1.5 x the median around "
+              "them; the step's largest change between two frames %.3f x the median (the pairs' own phases at alpha 0 and 1: the cubic's ends)", runs, n, back, big, worst_rel);
+#else
+        printf("  info  JS4 beta 1b's library: no phase read-out\n");
+#endif
+    }
+    free(ph.v);
+    free(C);
+    free(g_sm_ti);
+    g_sm_ti = NULL;
+}
+
+/* JS2's events (gsa1_100_jitter.md 5.3 with its Review R.3 HIGH 2): a landing from 4 units up, and a teleport of 60 units in a stand (a respawn by the game's own order puts him above
+   the camera the same way): no stuck float, back on the floor within 6 pairs; the teleport is an event (the follower takes its target at once) */
+static void test_js2_events(void)
+{
+#if defined(SA1_API_SKIN_SMOOTH)
+    sa1_character_desc d;
+    sa1_character_id m = 0;
+    sa1k_test_info *ti = (sa1k_test_info *)malloc(sizeof *ti);
+    int f, pair = 0, land = -1, tele = -1, ok_land = 0, n_after = 0;
+    uint32_t gen = 0xFFFFFFFFu, resets0 = 0;
+    double worst_after = 0.0, worst_tele = 0.0, first_low = 0.0;
+    printf("JS2 (jit-plant) Mecha's feet after a landing from 4 units up and a teleport, as Garry's Mod calls libsa1 at 60 Hz\n");
+    memset(&d, 0, sizeof d);
+    d.struct_size = sizeof d;
+    d.kind = SA1_CHAR_SONIC;
+    d.flags = SA1_CREATE_WORLD | SA1_CREATE_SKIN;
+    d.position[0] = 1024.0f;
+    d.position[1] = 1024.0f;
+    d.position[2] = 16.0f;      /* 4 units up */
+    d.skin = &g_mecha;
+    if (sa1_character_create_ex(g_ctx, &d, &m) != SA1_OK || m == 0) {
+        CHECK(0, "JS2 the world: %s", sa1_last_error(g_ctx));
+        free(ti);
+        return;
+    }
+    sa1_character_set_option(g_ctx, m, SA1_COPT_SKIN_ANIM, (int32_t)SM_M_PLANT);
+    for (f = 0; f < 240; f++) {
+        sa1_input in;
+        const sa1_render *r = NULL;
+        sa1_state_ex x;
+        memset(&in, 0, sizeof in);
+        in.struct_size = sizeof in;
+        if (pair == 60 && tele < 0) {
+            /* the teleport: 60 units along x in one pair (taskwk.pos, the world's own player) */
+            struct sa1g_world *w = sa1_character_world(g_ctx, m);
+            uint32_t twp = 0, u;
+            float px;
+            sa1g_world_rd32(w, 0x8C78C608u, &twp);
+            sa1g_world_rd32(w, twp + 0x20u, &u);
+            memcpy(&px, &u, 4);
+            px += 60.0f;
+            memcpy(&u, &px, 4);
+            sa1g_world_wr32(w, twp + 0x20u, u);
+            tele = pair;
+            info_of(m, ti);
+            resets0 = ti->plant_resets;
+        }
+        sa1_character_tick(g_ctx, m, &in, 1.0f / 60.0f, NULL, NULL);
+        sa1_character_render(g_ctx, m, -1.0f, &r);
+        if (r != NULL && r->generation != gen) {
+            const sa1_render *r1 = NULL;
+            double low;
+            gen = r->generation;
+            pair++;
+            sa1_character_render(g_ctx, m, 1.0f, &r1);
+            low = sm_low(r1, 1);
+            state_of(m, &x);
+            if (land < 0 && (x.flags & SA1_STATE_ON_GROUND) && low < 1e29) {
+                land = pair;
+                first_low = low;
+            }
+            if (getenv("JS2_DEBUG") != NULL) {
+                info_of(m, ti);
+                printf("    js2 pair %d action %d ground %d low %+.4f T %+.4f S %+.4f resets %u\n", pair, (int)x.action, (x.flags & SA1_STATE_ON_GROUND) != 0u, low, SM_PT(ti), SM_PS(ti),
+                       (unsigned)ti->plant_resets);
+            }
+            if (land >= 0 && pair >= land + 6 && pair < land + 11 && low < 1e29) {      /* (an idle row starts moving his lowest point some 10 pairs later: apart) */
+                n_after++;
+                worst_after = fabs(low) > worst_after ? fabs(low) : worst_after;
+            }
+            if (tele >= 0 && pair >= tele + 1 && pair <= tele + 8 && low < 1e29) {
+                worst_tele = fabs(low) > worst_tele ? fabs(low) : worst_tele;
+            }
+        }
+    }
+    info_of(m, ti);
+    ok_land = land >= 0 && n_after >= 5 && worst_after <= 0.10;
+    CHECK(ok_land, "JS2 a landing from 4 units up (pair %d, its lowest point %+.3f): 6-10 pairs after it his lowest point within %.3f of the floor (%d pairs; 0.10): no stuck float", land, first_low, worst_after,
+          n_after);
+    CHECK(tele >= 0 && ti->plant_resets > resets0 && worst_tele <= 0.10, "JS2 a teleport of 60 units in a stand: the follower takes its target at once (%u resets) and his lowest point stays within %.3f of the floor (0.10)",
+          (unsigned)(ti->plant_resets - resets0), worst_tele);
+    sa1_character_destroy(g_ctx, m);
+    free(ti);
+#endif
+}
+
+/* ---- S-GOLD (round 1.0.0-beta1b, lane r1b-lib; sadc docs/research/gsa1_100_skins.md 6 "S-GOLD", RS.12, RS2.11, RS2.14) -------------------------------------------------------
+ * Metal Sonic's, Mecha Sonic's and plain Sonic's draws, every byte of sa1_render frame by frame (alpha 0 and 0.5 after each pair) through one scripted run each (the shoes and the
+ * ring shown, a spin dash held into the Light Speed charge, a run up to a sprint, two jumps, a hit, hidden pairs under the zero screen), Character Select's slot 0 with each of
+ * them and with none, and a plain General Super world's normal, Super and hidden pairs. The expected values were recorded on a scratch copy of 1.0.0-beta1a's released libsa1
+ * (sadc build/scratch/100/r1b-lib/sgold: libsa1.h sha1 07a2dbdd, x86_64-windows libsa1.a sha1 318308f2) before R1b's first edit; R1b's file skins must leave them equal. */
+static uint32_t sg_u32(uint32_t h, uint32_t v)
+{
+    return hash_bytes(h, &v, 4);
+}
+
+static uint32_t sg_render(uint32_t h, const sa1_render *r)
+{
+    uint32_t i;
+    if (r == NULL) {
+        return sg_u32(h, 0xA5A5A5A5u);
+    }
+    h = sg_u32(h, r->num_triangles);
+    h = sg_u32(h, r->interpolated);
+    h = hash_bytes(h, r->position, sizeof r->position);
+    h = hash_bytes(h, &r->yaw, sizeof r->yaw);
+    h = sg_u32(h, r->flags);
+    if (r->num_triangles) {
+        if (r->positions) {
+            h = hash_bytes(h, r->positions, 36u * r->num_triangles);
+        }
+        if (r->normals) {
+            h = hash_bytes(h, r->normals, 36u * r->num_triangles);
+        }
+        if (r->uvs) {
+            h = hash_bytes(h, r->uvs, 24u * r->num_triangles);
+        }
+        if (r->colors) {
+            h = hash_bytes(h, r->colors, 12u * r->num_triangles);
+        }
+    }
+    h = sg_u32(h, r->num_draws);
+    for (i = 0; i < r->num_draws && r->draws != NULL; i++) {
+        const sa1_draw *d = &r->draws[i];
+        h = sg_u32(h, d->prim);
+        h = sg_u32(h, d->first);
+        h = sg_u32(h, d->count);
+        h = sg_u32(h, (uint32_t)d->archive);
+        h = sg_u32(h, (uint32_t)d->texture);
+        h = sg_u32(h, d->material);
+        h = sg_u32(h, d->flags);
+        h = sg_u32(h, (uint32_t)d->blend_src | ((uint32_t)d->blend_dst << 8) | ((uint32_t)d->source << 16));
+        h = sg_u32(h, d->order);
+        h = hash_bytes(h, d->diffuse, 4);
+    }
+    h = sg_u32(h, r->num_sprites);
+    if (r->num_sprites && r->sprites) {
+        h = hash_bytes(h, r->sprites, sizeof r->sprites[0] * r->num_sprites);
+    }
+    h = sg_u32(h, r->num_line_vertices);
+    if (r->num_line_vertices && r->line_vertices) {
+        h = hash_bytes(h, r->line_vertices, sizeof r->line_vertices[0] * r->num_line_vertices);
+    }
+    return h;
+}
+
+typedef struct sg_out {
+    uint32_t h, tris, hidden, super_pairs, skin_tris;
+} sg_out;
+
+/* round 1.0.0-beta1b2 (lane jit-plant, sadc docs/research/gsa1_100_jitter.md 5.6 S-GOLD-M): anim >= 0 sets SA1_COPT_SKIN_ANIM after the create; hz > 0 runs the same script
+   as Garry's Mod calls libsa1 (sa1_character_tick(1 / hz), then sa1_character_render(-1): libsa1's own alpha), every host frame hashed */
+static int sg_run_ex(const sa1_skin_desc *skin, uint32_t super_flags, int32_t anim, int hz, sg_out *o);
+static int sg_run(const sa1_skin_desc *skin, uint32_t super_flags, sg_out *o)
+{
+    return sg_run_ex(skin, super_flags, -1, 0, o);
+}
+
+static int sg_run_ex(const sa1_skin_desc *skin, uint32_t super_flags, int32_t anim, int hz, sg_out *o)
+{
+    static const uint32_t fl[2] = { 0x8Du, 0x8Eu };
+    static const uint32_t screen[] = { 0x8C88F5E4u, 0x8C88F5E8u, 0x8C88F5ECu, 0x8C88F600u, 0x8C88F604u, 0x8C88F608u, 0x8C88F60Cu, 0x8C88F618u, 0x8C88F61Cu };
+    sa1_character_desc d;
+    sa1_character_id id = 0;
+    int p, sub;
+    uint32_t k;
+    memset(o, 0, sizeof *o);
+    o->h = 2166136261u;
+    memset(&d, 0, sizeof d);
+    d.struct_size = sizeof d;
+    d.kind = SA1_CHAR_SONIC;
+    d.flags = SA1_CREATE_WORLD | (skin != NULL ? SA1_CREATE_SKIN : 0u);
+    d.position[2] = 40.0f;
+    d.skin = skin;
+    if (super_flags != 0u) {
+        d.flags |= SA1_CREATE_SUPER_CAPABLE | SA1_CREATE_SUPER;
+        d.super_flags = super_flags;
+    }
+    if (sa1_character_create_ex(g_ctx, &d, &id) != SA1_OK || id == 0) {
+        printf("  S-GOLD create: %s\n", sa1_last_error(g_ctx));
+        return -1;
+    }
+    flags_on(id, fl, 2);
+    sa1_character_add_rings(g_ctx, id, 20);
+    if (anim >= 0) {
+        sa1_character_set_option(g_ctx, id, SA1_COPT_SKIN_ANIM, anim);
+    }
+    if (hz > 0) {
+        /* the host's frames: pair p's inputs while libsa1's clock is in pair p; the world writes once a frame, as the pair loop does once a pair */
+        int f, nf = 600 * hz / 30, done470 = 0, done560 = 0;
+        for (f = 0; f < nf; f++) {
+            uint32_t b = 0u, i;
+            float sy = 0.0f;
+            const sa1_render *r = NULL;
+            sa1_input in;
+            p = (int)((int64_t)f * 30 / hz);
+            if (p >= 30 && p < 170) {
+                b |= SA1_BUTTON_ACTION;
+            }
+            if (p >= 200 && p < 450) {
+                sy = p < 320 ? (float)(p - 200) / 120.0f : 1.0f;
+            }
+            if (p >= 260 && p < 330) {
+                s6_speed(id, 5.6f);
+            }
+            if ((p >= 455 && p < 463) || (p >= 505 && p < 513)) {
+                b |= SA1_BUTTON_JUMP;
+            }
+            if (p >= 470 && !done470) {
+                sa1_damage dm;
+                memset(&dm, 0, sizeof dm);
+                dm.struct_size = sizeof dm;
+                sa1_character_damage(g_ctx, id, &dm);
+                done470 = 1;
+            }
+            if (p >= 560 && !done560) {
+                for (k = 0; k < sizeof screen / sizeof screen[0]; k++) {
+                    sa1g_world_wr32(sa1_character_world(g_ctx, id), screen[k], 0u);
+                }
+                done560 = 1;
+            }
+            memset(&in, 0, sizeof in);
+            in.struct_size = sizeof in;
+            in.stick_y = sy;
+            in.buttons = b;
+            sa1_character_tick(g_ctx, id, &in, 1.0f / (float)hz, NULL, NULL);
+            sa1_character_render(g_ctx, id, -1.0f, &r);
+            o->h = sg_render(o->h, r);
+            o->tris += r != NULL ? r->num_triangles : 0u;
+            for (i = 0; r != NULL && r->draws != NULL && i < r->num_draws; i++) {
+                if (r->draws[i].prim == SA1_PRIM_TRIANGLES && r->draws[i].archive >= (int32_t)SA1_ARCHIVE_SKIN_FIRST && r->draws[i].archive <= (int32_t)SA1_ARCHIVE_SKIN_LAST) {
+                    o->skin_tris += r->draws[i].count;
+                }
+            }
+        }
+        sa1_character_destroy(g_ctx, id);
+        return 0;
+    }
+    for (p = 0; p < 600; p++) {
+        uint32_t b = 0u;
+        float sy = 0.0f;
+        sa1_state_ex x;
+        if (p >= 30 && p < 170) {
+            b |= SA1_BUTTON_ACTION;
+        }
+        if (p >= 200 && p < 450) {
+            sy = p < 320 ? (float)(p - 200) / 120.0f : 1.0f;
+        }
+        if (p >= 260 && p < 330) {
+            s6_speed(id, 5.6f);
+        }
+        if ((p >= 455 && p < 463) || (p >= 505 && p < 513)) {
+            b |= SA1_BUTTON_JUMP;
+        }
+        if (p == 470) {
+            sa1_damage dm;
+            memset(&dm, 0, sizeof dm);
+            dm.struct_size = sizeof dm;
+            sa1_character_damage(g_ctx, id, &dm);
+        }
+        if (p == 560) {
+            for (k = 0; k < sizeof screen / sizeof screen[0]; k++) {
+                sa1g_world_wr32(sa1_character_world(g_ctx, id), screen[k], 0u);
+            }
+        }
+        tick(id, 0.0f, sy, b);
+        for (sub = 0; sub < 2; sub++) {
+            const sa1_render *r = NULL;
+            uint32_t i;
+            sa1_character_render(g_ctx, id, sub ? 0.5f : 0.0f, &r);
+            o->h = sg_render(o->h, r);
+            o->tris += r != NULL ? r->num_triangles : 0u;
+            for (i = 0; r != NULL && r->draws != NULL && i < r->num_draws; i++) {
+                if (r->draws[i].prim == SA1_PRIM_TRIANGLES && r->draws[i].archive >= (int32_t)SA1_ARCHIVE_SKIN_FIRST && r->draws[i].archive <= (int32_t)SA1_ARCHIVE_SKIN_LAST) {
+                    o->skin_tris += r->draws[i].count;
+                }
+            }
+        }
+        o->hidden += sa1_capture_hidden(sa1_character_capture(g_ctx, id)) != 0;
+        state_of(id, &x);
+        o->super_pairs += (x.equipment & 0x8000u) != 0u;
+    }
+    sa1_character_destroy(g_ctx, id);
+    return 0;
+}
+
+static int sg_select_ex(const sa1_skin_desc *skin, int32_t anim, uint32_t *h_out, uint32_t *tris_out);
+static int sg_select(const sa1_skin_desc *skin, uint32_t *h_out, uint32_t *tris_out)
+{
+    return sg_select_ex(skin, -1, h_out, tris_out);
+}
+
+/* anim >= 0 (lane jit-plant, S-GOLD-M): slot 0's wearer's SA1_COPT_SKIN_ANIM set right after sa1_frontend_set_skin (Character Select's own is 0) */
+static int sg_select_ex(const sa1_skin_desc *skin, int32_t anim, uint32_t *h_out, uint32_t *tris_out)
+{
+    sa1_frontend_desc d;
+    sa1_frontend *fe = NULL;
+    int f;
+    uint32_t h = 2166136261u, tris = 0;
+    memset(&d, 0, sizeof d);
+    d.struct_size = sizeof d;
+    d.language = 1;
+    d.slot = 0;
+    d.open_slots = ~0u;
+    if (SA1_FAILED(sa1_frontend_open(g_ctx, &d, &fe))) {
+        printf("  S-GOLD open: %s\n", sa1_last_error(g_ctx));
+        return -1;
+    }
+    for (f = 0; f < 420; f++) {
+        sa1_frontend_input in;
+        uint32_t n = 0;
+        const sa1_render *r = NULL;
+        int32_t kind = -1;
+        sa1_event ev[64];
+        memset(&in, 0, sizeof in);
+        in.struct_size = sizeof in;
+        if (f == 10 && skin != NULL) {
+            sa1_frontend_set_skin(fe, skin);
+            if (anim >= 0 && sa1fe_test_skin(fe) != NULL) {
+                sa1k_set_anim(sa1fe_test_skin(fe), (uint32_t)anim);
+            }
+        }
+        if (f == 300) {
+            in.buttons = SA1_FRONTEND_B_A;
+        }
+        sa1_frontend_tick(fe, 1.0f / 60.0f, &in, &n);
+        do {
+            n = 0;
+            sa1_frontend_poll(fe, ev, 64, &n);
+        } while (n == 64);
+        if (sa1_frontend_render(fe, &r, &kind) == SA1_OK && r != NULL) {
+            h = sg_render(h, r);
+            tris += r->num_triangles;
+        }
+    }
+    sa1_frontend_close(fe);
+    *h_out = h;
+    *tris_out = tris;
+    return 0;
+}
+
+/* the values of 1.0.0-beta1a's released libsa1 (MEASURED 2026-11-09 on the scratch copy above, x86-windows = x86_64-windows; the General world's normal pairs are plain Sonic's own).
+   1.0.0-beta1b2 (lane jit-plant, gsa1_100_jitter.md 4.10 and 5.3): only Mecha's two pins are recorded again, as his plant changes by design (F1 no push, F2 the smoothed shift); beta 1b's
+   (= beta 1a's) were SG_MECHA 0xE275D055 and SG_SEL_MECHA 0x2FF02D18 (both held on beta 1b's library copy, sadc build/scratch/jitfix/b1b_lib). Every other pin, and Mecha with NO_PLANT
+   (S-GOLD-M below), is unchanged. fix-plant (the lane's repair run): the two recorded again for the repaired plant (the floor style's band and drawn height, the events), x86 = x64;
+   the lane's first recording was F4DA80D3 and 1F65A0BD */
+#define SG_METAL      0x9C8D493Fu
+#define SG_MECHA      0x45BFA150u
+#define SG_SONIC      0x9CB12CD3u
+#define SG_SEL_METAL  0x4F6C33CBu
+#define SG_SEL_MECHA  0xACB125D9u
+#define SG_SEL_SONIC  0x4CE384AEu
+#define SG_GENERAL    0x9CB12CD3u
+#define SG_SUPER      0x32479861u
+/* S-GOLD-M (round 1.0.0-beta1b2, lane jit-plant; sadc docs/research/gsa1_100_jitter.md 5.6, JS5): Mecha Sonic with SA1_SKIN_ANIM_NO_PLANT, which the fix must leave byte for
+   byte: in play through the pair loop above (alpha 0 and 0.5), in play as Garry's Mod calls libsa1 at 144 Hz (tick(1 / 144), render(-1)), and in Character Select's slot 0.
+   Recorded on a scratch copy of 1.0.0-beta1b's released libsa1 (sadc build/scratch/jitfix/b1b_lib: x86_64-windows libsa1.a sha1 358df221b39c, x86-windows f2103427e700)
+   before the lane's first edit of libsa1's sources, x86-windows = x86_64-windows */
+#define SG_MECHA_NP      0xC6BB8E9Du
+#define SG_MECHA_NP144   0x8F9CD92Fu
+#define SG_SEL_MECHA_NP  0x2CA1B1A9u
+#define SG_M_NO_PLANT    (SA1_SKIN_ANIM_FLY | SA1_SKIN_ANIM_GLOW | SA1_SKIN_ANIM_TRAIL | SA1_SKIN_ANIM_NO_PLANT | SA1_SKIN_ANIM_PACE(100))   /* G-SA1's Mecha (25613) with NO_PLANT */
+
+static void test_sgold(void)
+{
+    sg_out m, c, s, g, u;
+    uint32_t hm = 0, hc = 0, hs = 0, tm = 0, tc = 0, ts = 0;
+    printf("S-GOLD Metal's, Mecha's and plain Sonic's draws byte for byte (1.0.0-beta1a's released libsa1)\n");
+    if (sg_run(&g_skin, 0u, &m) || sg_run(&g_mecha, 0u, &c) || sg_run(NULL, 0u, &s) || sg_run(NULL, SA1_SUPER_GENERAL, &g) ||
+        sg_run(NULL, SA1_SUPER_GENERAL | SA1_SUPER_START | SA1_SUPER_NO_DRAIN, &u) || sg_select(&g_skin, &hm, &tm) || sg_select(&g_mecha, &hc, &tc) ||
+        sg_select(NULL, &hs, &ts)) {
+        CHECK(0, "S-GOLD the runs");
+        return;
+    }
+    printf("  info  S-GOLD Metal %08X (%u triangles, %u of the skin, %u hidden pairs), Mecha %08X (%u, %u, %u), Sonic %08X (%u, %u hidden)\n", (unsigned)m.h, (unsigned)m.tris,
+           (unsigned)m.skin_tris, (unsigned)m.hidden, (unsigned)c.h, (unsigned)c.tris, (unsigned)c.skin_tris, (unsigned)c.hidden, (unsigned)s.h, (unsigned)s.tris, (unsigned)s.hidden);
+    printf("  info  S-GOLD Character Select: Metal %08X (%u), Mecha %08X (%u), Sonic %08X (%u); General Super world: normal %08X (%u triangles, %u Super pairs, %u hidden), "
+           "started Super %08X (%u, %u Super pairs, %u hidden)\n", (unsigned)hm, (unsigned)tm, (unsigned)hc, (unsigned)tc, (unsigned)hs, (unsigned)ts, (unsigned)g.h, (unsigned)g.tris,
+           (unsigned)g.super_pairs, (unsigned)g.hidden, (unsigned)u.h, (unsigned)u.tris, (unsigned)u.super_pairs, (unsigned)u.hidden);
+    printf("DETERMINISM sgold %08X %08X %08X %08X %08X %08X %08X %08X\n", (unsigned)m.h, (unsigned)c.h, (unsigned)s.h, (unsigned)hm, (unsigned)hc, (unsigned)hs, (unsigned)g.h,
+           (unsigned)u.h);
+    CHECK(m.skin_tris > 0u && c.skin_tris > 0u && s.skin_tris == 0u && m.hidden > 0u && u.super_pairs > 500u && g.super_pairs == 0u,
+          "S-GOLD the runs show what they pin: Metal %u and Mecha %u skin triangles, Sonic none; hidden pairs %u; the started General world Super in %u of 600 pairs, the other in %u",
+          (unsigned)m.skin_tris, (unsigned)c.skin_tris, (unsigned)m.hidden, (unsigned)u.super_pairs, (unsigned)g.super_pairs);
+    CHECK(m.h == SG_METAL && c.h == SG_MECHA && s.h == SG_SONIC, "S-GOLD in play: Metal %08X, Mecha %08X, plain Sonic %08X (1.0.0-beta1a: %08X, Mecha recorded again in 1.0.0-beta1b2 %08X "
+          "(beta 1b's E275D055), %08X)", (unsigned)m.h, (unsigned)c.h, (unsigned)s.h, (unsigned)SG_METAL, (unsigned)SG_MECHA, (unsigned)SG_SONIC);
+    CHECK(hm == SG_SEL_METAL && hc == SG_SEL_MECHA && hs == SG_SEL_SONIC, "S-GOLD Character Select's slot 0: Metal %08X, Mecha %08X, Sonic %08X (1.0.0-beta1a: %08X, Mecha 1.0.0-beta1b2's %08X (beta 1b's 2FF02D18), %08X)",
+          (unsigned)hm, (unsigned)hc, (unsigned)hs, (unsigned)SG_SEL_METAL, (unsigned)SG_SEL_MECHA, (unsigned)SG_SEL_SONIC);
+    CHECK(g.h == SG_GENERAL && u.h == SG_SUPER, "S-GOLD a plain General Super world: its normal pairs %08X, started Super %08X (1.0.0-beta1a: %08X, %08X)", (unsigned)g.h, (unsigned)u.h,
+          (unsigned)SG_GENERAL, (unsigned)SG_SUPER);
+    {
+        /* JS5 (lane jit-plant): S-GOLD-M, Mecha with NO_PLANT byte for byte 1.0.0-beta1b's */
+        sg_out cn, cn144;
+        uint32_t hcn = 0, tcn = 0;
+        if (sg_run_ex(&g_mecha, 0u, (int32_t)SG_M_NO_PLANT, 0, &cn) || sg_run_ex(&g_mecha, 0u, (int32_t)SG_M_NO_PLANT, 144, &cn144) ||
+            sg_select_ex(&g_mecha, (int32_t)SA1_SKIN_ANIM_NO_PLANT, &hcn, &tcn)) {
+            CHECK(0, "JS5 S-GOLD-M the runs");
+            return;
+        }
+        printf("  info  S-GOLD-M Mecha with NO_PLANT (option %u): in play %08X (%u triangles, %u of the skin), at 144 Hz as Garry's Mod calls it %08X (%u, %u), Character Select %08X (%u)\n",
+               (unsigned)SG_M_NO_PLANT, (unsigned)cn.h, (unsigned)cn.tris, (unsigned)cn.skin_tris, (unsigned)cn144.h, (unsigned)cn144.tris, (unsigned)cn144.skin_tris, (unsigned)hcn,
+               (unsigned)tcn);
+        printf("DETERMINISM sgold-m %08X %08X %08X\n", (unsigned)cn.h, (unsigned)cn144.h, (unsigned)hcn);
+        CHECK(cn.skin_tris > 0u && cn144.skin_tris > 0u && cn.h == SG_MECHA_NP && cn144.h == SG_MECHA_NP144 && hcn == SG_SEL_MECHA_NP,
+              "JS5 S-GOLD-M Mecha with NO_PLANT byte for byte 1.0.0-beta1b's: in play %08X, at 144 Hz %08X, Character Select %08X (1.0.0-beta1b: %08X, %08X, %08X)", (unsigned)cn.h,
+              (unsigned)cn144.h, (unsigned)hcn, (unsigned)SG_MECHA_NP, (unsigned)SG_MECHA_NP144, (unsigned)SG_SEL_MECHA_NP);
+    }
+}
+
 int main(int argc, char **argv)
 {
     sa1_host h;
@@ -3633,6 +5193,14 @@ int main(int argc, char **argv)
     if (scene_flat(g_ctx) != 0) {
         return 1;
     }
+    if (getenv("SKIN_TEST_ONLY") != NULL && strcmp(getenv("SKIN_TEST_ONLY"), "js") == 0) {
+        /* (the lane's own runs: JS1-JS4 alone) */
+        test_js_mecha();
+        test_js2_events();
+        printf("\nskin_test: %d checks, %d failed\n", g_ok + g_fail, g_fail);
+        sa1_shutdown(g_ctx);
+        return g_fail ? 1 : 0;
+    }
     test_s2();
     s3_run(0, "plain");
     s3_run(1, "with the upgrades");
@@ -3658,6 +5226,9 @@ int main(int argc, char **argv)
     test_100_s6_feet(1);
     test_1a_mecha();        /* round 1.0.0-beta1a: Mecha frame by frame (Mecha is still slot 1) */
     test_1a_slope();        /* round 1.0.0-beta1a, the lane's fix run: slopes (the flat floor back after it) */
+    test_sgold();           /* round 1.0.0-beta1b: S-GOLD (Metal slot 0, Mecha slot 1, before S1 fills all 16) */
+    test_js_mecha();        /* round 1.0.0-beta1b2 (lane jit-plant): JS1-JS4, Mecha smooth (Mecha is still slot 1) */
+    test_js2_events();
     test_100_s1();
     printf("DETERMINISM skin %08X\n", (unsigned)g_hash);
     printf("\nskin_test: %d checks, %d failed\n", g_ok + g_fail, g_fail);

@@ -28,13 +28,17 @@
  * the Super tree: neither change reaches him.
  * Round 1.0.0-beta1a (lane b1a-mecha; the owner on beta 1: "Mecha Sonic is floating. Not to mention, I think his run animation has stuttering and it animates far too fast"; sadc
  * build/research/b1a/b1a-mecha: probe2.c and its floor_frames_*.txt, jog_phase_frames_*.txt). D9 ON HIS FEET: Sonic's own lowest point stands off the floor (+0.42 at a stand, up to +1.3 in his jog, +2.1 in his run, MEASURED): in Sonic's rows on
- * his feet the lowest point is never above the floor through the drawn root (sa1k_append), between pairs on the line between the two pairs', along his own up (sa1k_frame, which sa1_character.c's
- * render_build calls after render_interp); SA1_SKIN_ANIM_NO_PLANT turns D9 off.
+ * his feet the lowest point is never above the floor through the drawn root (sa1k_append); SA1_SKIN_ANIM_NO_PLANT turns D9 off. 1.0.0-beta1b2 (lane jit-plant, sadc docs/research/gsa1_100_jitter.md
+ * 4.1-4.3 with its Review): that is the target of the pair; the shift that moves him follows it smoothly (sk_plant_follow, sa1_skin_file.h), and between two pairs nothing pushes him (beta 1a-1b's
+ * sa1k_frame put his lowest point on the line between the two pairs' at every frame: the shaking the owner saw). fix-plant (the owner's answer 45: on the floor at each step, smooth between
+ * steps, never worse than plain Sonic's feet): the follower's floor style (sk_plant SK_PLANT_STYLE_FLOOR): his drawn height goes on smoothly and his lowest point stays at every pair (but
+ * the 8 after an event) within 0.30 over and 0.35 under the floor rule's place (MEASURED, skin_test JS2: at pairs p95 +0.32, max +0.44; the lane's first follower left p95 0.45-0.50 and max 0.82).
  * D10 THE JOG (s_own_step): it goes on from the world's own row 11, never faster than Sonic's own fastest jog (SA1_SKIN_ANIM_PACE), its pace only going down while he slows down, back to the world's
- * row 11 when the phases meet, stepping on through a fade out; between two pairs it is posed again at the phase between them (sa1k_frame), so Garry's Mod's 60 Hz frames show the jog, not the
- * chords between two of its poses. Metal Sonic: nothing of it.
+ * row 11 when the phases meet, stepping on through a fade out. Between two pairs his parts are render_interp's, as plain Sonic's (1.0.0-beta1b2: beta 1a-1b posed the jog again at the phase between
+ * them, MEASURED rougher in the parts' turns; kept behind sa1k_test_tune for the tests). Metal Sonic: nothing of it.
  */
 #include "sa1_skin.h"
+#include "sa1_skin_file.h"     /* round 1.0.0-beta1b: skins from files */
 #include "sa1_api_world.h"
 
 #include <math.h>
@@ -104,6 +108,11 @@ typedef struct sa1k_state {
     const uint8_t *part_pts[SA1K_PARTS_MAX];    /* each part's points in `model`, part_np of them */
     uint32_t part_np[SA1K_PARTS_MAX];
     int32_t body_model[SA1K_NODES];             /* the model (sa1_charset.models) each drawn node of Sonic's body holds, -1: none */
+    /* round 1.0.0-beta1b (lane r1b-lib): a skin from files (NULL: a disc skin; every export below that a file skin reaches begins with it, sa1_skin_file.h); a
+       released file skin's slot (its state kept, its ident empty, taken again by the next load with generation + 1) */
+    struct sk_file *file;
+    int32_t released;
+    uint32_t generation;
 } sa1k_state;
 
 /* round 1.0.0-beta1a: an append, for the 60 Hz frames (sa1k_frame): the buffer and its vertex count after it, whether the pair showed the drawn row on its own (w 1, no fade), its row, phase, root (SA1),
@@ -113,6 +122,7 @@ typedef struct sk_frame_rec {
     uint32_t nv;
     int32_t jog, row, have_up;
     double phase, root[12], shift, up[3];
+    double step;            /* 1.0.0-beta1b2 (F3a): the drawn phase's step of that pair (its rate, a pair), -1: not known */
 } sk_frame_rec;
 
 struct sa1k_char {
@@ -172,6 +182,18 @@ struct sa1k_char {
     /* the self-check lines (the host's log, SA1_LOG_INFO): the render option last said, whether the 60 Hz frames were said */
     uint32_t said_anim;
     int32_t said, said_frames, said_age;
+    /* round 1.0.0-beta1b: a file skin's wearer (sa1_skin_file.h), NULL for a disc skin */
+    struct sk_fchar *fc;
+    /* 1.0.0-beta1b2 (lane jit-plant; gsa1_100_jitter.md 4.2, 4.3): D9 smoothed (sa1_skin_file.h sk_plant), whether the last append drew his body, its target T;
+       the 60 Hz frames' re-pose (0 none: render_interp's chords, as plain Sonic's, libsa1's: MEASURED smoother, JS1; tests: 1 the jog posed again at a monotone cubic
+       phase, 2 at beta 1b's line through the two phases); its line said; the floor rule's share of the last append (a landing: it comes back at once) */
+    sk_plant pl;
+    int32_t pl_body_last;
+    float pl_cw;
+    double out_plant_t;
+    int32_t tune_repose;
+    int32_t said_smooth;
+    double out_frame_ph;    /* the phase of the last frame posed again (the tests' JS4) */
 };
 
 /* ---- small maths --------------------------------------------------------------------------------------------------------------------------------- */
@@ -773,6 +795,7 @@ static sa1_status sk_trail_build(sa1_context *ctx, sa1k_state *q, const sa1_skin
 static void sk_state_free(sa1_context *ctx, sa1k_state *q)
 {
     uint32_t k;
+    sk_file_free(ctx, q->file);         /* round 1.0.0-beta1b */
     for (k = 0; k < 4u; k++) {
         sa1_mem_free(ctx, q->trail_rgba[k]);
     }
@@ -847,6 +870,168 @@ static double s_model_low(const sa1_charset *cs, int32_t model, const double m[1
     return low;
 }
 
+/* ---- round 1.0.0-beta1b (lane r1b-lib): skins from files, the list's side (the skin itself: sa1_skin_file.c) --------------------------------------------- */
+static void s_fly_root(const sa1k_drive *d, double lift, double m[12]);
+
+/* the lowest released slot, NULL: none (only a file skin is ever released) */
+static sa1k_state *sk_tomb(const sa1_context *ctx)
+{
+    sa1k_state *q, *best = NULL;
+    for (q = ctx->skin; q != NULL; q = q->next) {
+        if (q->released && (best == NULL || q->slot < best->slot)) {
+            best = q;
+        }
+    }
+    return best;
+}
+
+/* puts q into the list: in a released slot's place (that state freed), else at the end after last */
+static void sk_link(sa1_context *ctx, sa1k_state *q, sa1k_state *last)
+{
+    sa1k_state *tb = sk_tomb(ctx), **pp;
+    if (tb != NULL && tb->slot == q->slot) {
+        for (pp = &ctx->skin; *pp != NULL && *pp != tb; pp = &(*pp)->next)
+            ;
+        if (*pp == tb) {
+            q->next = tb->next;
+            *pp = q;
+            tb->next = NULL;
+            sk_state_free(ctx, tb);
+            return;
+        }
+    }
+    if (last != NULL) {
+        last->next = q;
+    } else {
+        ctx->skin = q;
+    }
+}
+
+/* the loaded skin of identity `ident`, NULL: none */
+static sa1k_state *sk_find(const sa1_context *ctx, const char *ident)
+{
+    sa1k_state *e;
+    for (e = ctx->skin; e != NULL; e = e->next) {
+        if (!e->released && strcmp(e->ident, ident) == 0) {
+            return e;
+        }
+    }
+    return NULL;
+}
+
+/* sa1k_load's file branch (and sa1_skin_preload's): the loaded skin of this id, else a new one in the lowest free slot */
+static sa1_status sk_load_file(sa1_context *ctx, const sa1_skin_desc *d, sa1k_state **out, sa1_skin_report *rep)
+{
+    sa1k_state *q, *e, *last = NULL, *tb;
+    sk_file *f = NULL;
+    uint32_t count = 0, slot;
+    sa1_status st;
+    char ident[256];
+    if (d->struct_size < offsetof(sa1_skin_desc, id) + sizeof d->id || d->id == NULL || d->id[0] == '\0' || strlen(d->id) > SA1_SKIN_ID_MAX ||
+        !sk_ident(d, ident, sizeof ident)) {
+        if (rep != NULL) {
+            rep->fault = SA1_SKIN_FAULT_HOST;
+        }
+        return sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "SA1_CREATE_SKIN: a skin from files needs an id of 1 to %u bytes", (unsigned)SA1_SKIN_ID_MAX);
+    }
+    q = sk_find(ctx, ident);
+    if (q != NULL) {
+        if (out != NULL) {
+            *out = q;
+        }
+        if (rep != NULL && q->file != NULL) {
+            uint32_t ss = rep->struct_size;
+            memcpy(rep, &q->file->rep, ss < sizeof *rep ? ss : sizeof *rep);
+            rep->struct_size = ss;
+            rep->slot = q->slot;
+            rep->archive = SA1_ARCHIVE_SKIN_FIRST + q->slot;
+            rep->generation = q->generation;
+        }
+        return SA1_OK;
+    }
+    if (d->file->num_files == 0u) {
+        if (rep != NULL) {
+            rep->fault = SA1_SKIN_FAULT_HOST;
+        }
+        return sa1_fail(ctx, SA1_ERR_NOT_LOADED, "SA1_CREATE_SKIN: skin %s is not loaded and no files were handed", ident);
+    }
+    for (e = ctx->skin; e != NULL; e = e->next) {
+        last = e;
+        count++;
+    }
+    tb = sk_tomb(ctx);
+    if (tb == NULL && count >= SA1_SKINS_MAX) {
+        if (rep != NULL) {
+            rep->fault = SA1_SKIN_FAULT_NOT_NOW;
+            snprintf(rep->reason, sizeof rep->reason, "%u skins are loaded (SA1_SKINS_MAX)", (unsigned)count);
+        }
+        return sa1_fail(ctx, SA1_ERR_LIMIT, "SA1_CREATE_SKIN: %u skins are loaded (SA1_SKINS_MAX): %s would be one more", (unsigned)count, ident);
+    }
+    slot = tb != NULL ? tb->slot : count;
+    st = sk_file_load(ctx, d, slot, 1, rep, &f);
+    if (st != SA1_OK) {
+        return st;
+    }
+    q = (sa1k_state *)sa1_mem_alloc(ctx, sizeof *q);
+    if (q == NULL) {
+        sk_file_free(ctx, f);
+        return SA1_ERR_OUT_OF_MEMORY;
+    }
+    q->slot = slot;
+    q->generation = tb != NULL ? tb->generation + 1u : 0u;
+    memcpy(q->ident, ident, sizeof q->ident);
+    q->file = f;
+    f->generation = q->generation;
+    f->rep.generation = q->generation;
+    q->scale = f->scale;
+    q->ball_pos = -1;
+    st = s_from_body(ctx, q, &ctx->chars[SA1_CHAR_SONIC], d);     /* Sonic's rest, the statics (the body's and the curled body's models), the ball */
+    if (st == SA1_OK && d->struct_size >= offsetof(sa1_skin_desc, trail_rgb) + sizeof d->trail_rgb) {
+        st = sk_trail_build(ctx, q, d);
+    }
+    if (st != SA1_OK) {
+        sk_state_free(ctx, q);
+        return st;
+    }
+    if (rep != NULL) {
+        rep->generation = q->generation;
+    }
+    sk_link(ctx, q, last);
+    if (out != NULL) {
+        *out = q;
+    }
+    return SA1_OK;
+}
+
+/* a file skin wearer's view of this pair (sa1_skin_file.h) */
+static void sk_view_of(const sa1k_char *sc, sk_view *v)
+{
+    memset(v, 0, sizeof *v);
+    v->have = sc->have;
+    v->mtx = (const double (*)[12])sc->mtx;
+    v->has_fix = sc->has_fix;
+    v->fix = (const double (*)[9])sc->fix;
+    v->ds = &sc->ds;
+    v->have_ds = sc->have_ds;
+    v->drive = &sc->drive;
+    v->glow_cmat = (const float (*)[4])sc->glow_cmat;
+    v->glow_n = sc->glow_n;
+    v->anim = sc->anim;
+    v->slot = sc->q->slot;
+    v->ident = sc->q->ident;
+    v->up[0] = 0.0;
+    v->up[1] = 1.0;
+    v->up[2] = 0.0;
+    if (sc->drive.have_root) {
+        double ub[12];
+        s_fly_root(&sc->drive, 0.0, ub);
+        v->up[0] = ub[1];
+        v->up[1] = ub[5];
+        v->up[2] = ub[9];
+        v->have_up = 1;
+    }
+}
+
 sa1_status sa1k_load(sa1_context *ctx, const sa1_skin_desc *d, sa1k_state **out)
 {
     const sa1_api_ext *x = sa1_api_ext_of(ctx);
@@ -858,6 +1043,9 @@ sa1_status sa1k_load(sa1_context *ctx, const sa1_skin_desc *d, sa1k_state **out)
     char ident[256];
     if (out != NULL) {
         *out = NULL;
+    }
+    if (d != NULL && d->struct_size >= offsetof(sa1_skin_desc, file) + sizeof d->file && d->file != NULL) {
+        return sk_load_file(ctx, d, out, NULL);     /* round 1.0.0-beta1b: a skin from files */
     }
     if (d == NULL || d->struct_size < offsetof(sa1_skin_desc, anim_fast) || d->model_file == NULL || d->tex_file == NULL || d->parts == NULL || d->tex_keep == NULL ||
         d->num_parts == 0u || d->num_parts > SA1K_PARTS_MAX || d->num_tex_keep == 0u || d->num_tex_keep > 64u || d->num_anim > 16u || d->num_anim_walk > 8u ||
@@ -872,7 +1060,7 @@ sa1_status sa1k_load(sa1_context *ctx, const sa1_skin_desc *d, sa1k_state **out)
         return sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "SA1_CREATE_SKIN: the skin's id or file names are too long");
     }
     for (e = ctx->skin; e != NULL; e = e->next) {
-        if (strcmp(e->ident, ident) == 0) {
+        if (!e->released && strcmp(e->ident, ident) == 0) {
             if (out != NULL) {
                 *out = e;
             }
@@ -881,7 +1069,7 @@ sa1_status sa1k_load(sa1_context *ctx, const sa1_skin_desc *d, sa1k_state **out)
         last = e;
         count++;
     }
-    if (count >= SA1_SKINS_MAX) {
+    if (count >= SA1_SKINS_MAX && sk_tomb(ctx) == NULL) {
         return sa1_fail(ctx, SA1_ERR_LIMIT, "SA1_CREATE_SKIN: %u skins are loaded (SA1_SKINS_MAX): %s would be one more", (unsigned)count, ident);
     }
     if (!ctx->disc_loaded || x == NULL || !x->gdi[0]) {
@@ -903,6 +1091,12 @@ sa1_status sa1k_load(sa1_context *ctx, const sa1_skin_desc *d, sa1k_state **out)
         return SA1_ERR_OUT_OF_MEMORY;
     }
     q->slot = count;
+    if (sk_tomb(ctx) != NULL) {
+        /* round 1.0.0-beta1b: the lowest released slot (a file skin's), generation + 1; the new state takes its place in the list */
+        sa1k_state *tb = sk_tomb(ctx);
+        q->slot = tb->slot;
+        q->generation = tb->generation + 1u;
+    }
     memcpy(q->ident, ident, sizeof q->ident);
     q->first = d->model_first & 0x1FFFFFFFu;
     q->size = d->model_end - d->model_first;
@@ -927,7 +1121,7 @@ sa1_status sa1k_load(sa1_context *ctx, const sa1_skin_desc *d, sa1k_state **out)
         q->anim_walk[i][0] = d->anim_walk[i][0];
         q->anim_walk[i][1] = d->anim_walk[i][1];
     }
-    if (d->struct_size >= sizeof *d && d->anim_fast != NULL) {
+    if (d->struct_size >= offsetof(sa1_skin_desc, fast_off) + sizeof d->fast_off && d->anim_fast != NULL) {     /* (1.0.0-beta1b: the struct grew past it) */
         q->num_anim_fast = d->num_anim_fast > 8u ? 8u : d->num_anim_fast;
         for (i = 0; i < q->num_anim_fast; i++) {
             q->anim_fast[i][0] = d->anim_fast[i][0];
@@ -978,11 +1172,7 @@ sa1_status sa1k_load(sa1_context *ctx, const sa1_skin_desc *d, sa1k_state **out)
         const sa1_texture *t = &q->set.archives[0].tex[i];
         q->alpha[i] = t->rgba != NULL ? sa1_texture_alpha_kind(t->rgba, t->width, t->height) : SA1_TEXALPHA_NONE;
     }
-    if (last != NULL) {
-        last->next = q;
-    } else {
-        ctx->skin = q;
-    }
+    sk_link(ctx, q, last);
     if (out != NULL) {
         *out = q;
     }
@@ -1004,7 +1194,7 @@ void sa1k_free(sa1_context *ctx)
 static const sa1k_state *sk_slot(const sa1_context *ctx, uint32_t k)
 {
     const sa1k_state *q;
-    for (q = ctx->skin; q != NULL && q->slot != k; q = q->next)
+    for (q = ctx->skin; q != NULL && (q->slot != k || q->released); q = q->next)
         ;
     return q;
 }
@@ -1016,6 +1206,9 @@ const sa1_archive *sa1k_archive(const sa1_context *ctx, uint32_t archive)
         q = sk_slot(ctx, 0u);       /* "the first skin loaded", for this version only */
     } else if (archive >= SA1_ARCHIVE_SKIN_FIRST && archive <= SA1_ARCHIVE_SKIN_LAST) {
         q = sk_slot(ctx, archive - SA1_ARCHIVE_SKIN_FIRST);
+    }
+    if (q != NULL && q->file != NULL) {
+        return sk_file_archive(q->file);    /* round 1.0.0-beta1b */
     }
     return q != NULL ? &q->set.archives[0] : NULL;
 }
@@ -1083,6 +1276,15 @@ sa1_status sa1k_char_new(sa1_context *ctx, const sa1k_state *q, uint32_t anim, s
     }
     sc->q = q;
     sc->anim = anim;
+    if (q->file != NULL) {
+        /* round 1.0.0-beta1b: a file skin's wearer, counted for sa1_skin_release */
+        sa1_status st = sk_fchar_new(ctx, q->file, &sc->fc);
+        if (st != SA1_OK) {
+            sa1_mem_free(ctx, sc);
+            return st;
+        }
+        q->file->wearers++;
+    }
     sc->cur = sc->prev = sc->last_row = -1;
     sc->rate_row = -1;
     sc->drive.row = -1;     /* (Character Select never steps: no row is known there) */
@@ -1102,6 +1304,12 @@ void sa1k_char_free(sa1_context *ctx, sa1k_char *sc)
         }
         if (sc->finst_ok) {
             sa1_instance_free(ctx, &sc->finst);     /* round 1.0.0-beta1a */
+        }
+        if (sc->fc != NULL) {
+            sk_fchar_free(ctx, sc->fc);             /* round 1.0.0-beta1b */
+            if (sc->q->file != NULL && sc->q->file->wearers > 0u) {
+                sc->q->file->wearers--;
+            }
         }
         sa1_mem_free(ctx, sc);
     }
@@ -1123,6 +1331,9 @@ void sa1k_note_begin(sa1k_char *sc, sa1_capture *c, const sa1_charset *cs)
     sc->have_ds = 0;
     sc->num_live = 0;
     sc->glow_n = 0;
+    if (sc->fc != NULL) {
+        sk_file_note_begin(sc->fc);     /* round 1.0.0-beta1b */
+    }
     if (cs->main_object >= 0 && (uint32_t)cs->main_object < cs->objects.count) {
         plain = &SA1_VEC(cs->objects, sa1_object)[cs->main_object];
     }
@@ -1210,12 +1421,22 @@ void sa1k_note_glow(sa1k_char *sc, const sa1_draw_state *ds)
 
 int sa1k_note_ball(const sa1k_char *sc, uint32_t model)
 {
+    if (sc->q->file != NULL) {
+        int base = sk_file_note_ball(sc->q->file, model, sc->q->ball_model);     /* round 1.0.0-beta1b */
+        if (base && sc->fc != NULL) {
+            sc->fc->base_ball = 1;      /* (b1b2-finish) the base's own ball, for a skin without its own (sk_fchar.base_ball) */
+        }
+        return base;
+    }
     return sc->q->ball_model != 0u && (model & 0x1FFFFFFFu) == sc->q->ball_model;
 }
 
 void sa1k_note_draw(sa1k_char *sc, uint32_t model, const double m[12], const sa1_draw_state *ds)
 {
     int32_t node;
+    if (sc->fc != NULL && sk_file_note_draw(sc->q->file, sc->fc, model, sc->q->ball_model, m, ds)) {
+        return;             /* round 1.0.0-beta1b: the world's ball, for a file skin's BALL */
+    }
     if (ds->material < 0 && ds->cmat[0] < 0.0f) {
         return;             /* a fading copy: no pose of his */
     }
@@ -1251,6 +1472,9 @@ static uint32_t ball_alpha(void *user, int32_t archive, int32_t index)
 
 void sa1k_ball_info(const sa1k_char *sc, sa1_capture *c, sa1k_ball_ctx *bc, sa1_emit_info *ei)
 {
+    if (sc->q->file != NULL) {
+        return;             /* round 1.0.0-beta1b: a file skin without a BALL: the base's own ball, its own texture, as the capture set it up */
+    }
     bc->cap = c;
     bc->q = sc->q;
     ei->reader = ball_read;
@@ -1266,6 +1490,9 @@ void sa1k_note_pose(sa1k_char *sc, const sa1_charset *cs, int32_t object, const 
     uint32_t i, base = 0u;
     memset(sc->have, 0, sizeof sc->have);
     sc->have_ds = 0;
+    if (sc->fc != NULL) {
+        sk_file_note_pose(sc->q->file, sc->fc, cs, object, node_mtx, t);    /* round 1.0.0-beta1b: the ball, a curled pair */
+    }
     if (object < 0 || (uint32_t)object >= cs->objects.count) {
         return;
     }
@@ -1551,6 +1778,13 @@ void sa1k_step(sa1k_char *sc, const sa1_charset *cs, const sa1k_drive *d)
     const sa1k_state *q = sc->q;
     int32_t target = -1;
     uint32_t i, nf;
+    if (q->file != NULL) {
+        sk_view v;
+        sc->drive = *d;
+        sk_view_of(sc, &v);
+        sk_file_step(sc->fc, &v);       /* round 1.0.0-beta1b */
+        return;
+    }
     if (q->plant) {
         s_own_step(sc, cs, d);      /* round 1.0.0-beta1a: a skin of Sonic's own tree (Mecha Sonic); every other skin as before */
         return;
@@ -1686,6 +1920,9 @@ void sa1k_step(sa1k_char *sc, const sa1_charset *cs, const sa1k_drive *d)
 
 int32_t sa1k_flying(const sa1k_char *sc)
 {
+    if (sc->q->file != NULL) {
+        return 0;           /* round 1.0.0-beta1b: a file skin never flies */
+    }
     return sc->w > 0.0f || sc->w_was > 0.0f;
 }
 
@@ -1693,6 +1930,9 @@ int32_t sa1k_part_mesh(const sa1k_char *sc, uint32_t model)
 {
     const sa1k_state *q = sc->q;
     uint32_t i, m = model & 0x1FFFFFFFu;
+    if (q->file != NULL) {
+        return sk_file_part_mesh(q->file, model);   /* round 1.0.0-beta1b */
+    }
     if (m < q->first || m - q->first >= q->size) {
         return -1;
     }
@@ -1821,10 +2061,12 @@ static void s_frame_note(sa1k_char *sc, const sa1_meshbuf *b, int jog)
         f->up[2] = ub[9];
         f->have_up = 1;
     }
+    f->step = -1.0;
     if (jog && sc->drive.have_root) {
         f->jog = 1;
         f->row = sc->cur;
         f->phase = sc->phase;
+        f->step = sc->step;             /* 1.0.0-beta1b2: the step s_own_step made this pair */
     } else if (q->plant && sc->drive.have_root && sc->w <= 0.0f && sc->w_was <= 0.0f && sc->out_live >= 1.0f && sc->drew && sc->drive.steady && sc->wrow == sc->drive.row && sc->wage == 0) {
         for (i = 0; i < q->num_anim; i++) {
             if ((int32_t)q->anim[i][1] == sc->drive.row) {
@@ -1833,6 +2075,7 @@ static void s_frame_note(sa1k_char *sc, const sa1_meshbuf *b, int jog)
         }
         f->row = sc->drive.row;
         f->phase = sc->wph;
+        f->step = sc->wrate;            /* the world's own step of its row (-1: not known yet) */
     }
     if (f->jog) {
         s_fly_root(&sc->drive, q->lift, f->root);
@@ -1853,6 +2096,11 @@ sa1_status sa1k_append(sa1_context *ctx, sa1k_char *sc, const sa1_charset *cs, s
     sa1_status st;
     int torso = q->parts[0].mesh;
     int plant = q->plant && !(sc->anim & SA1_SKIN_ANIM_NO_PLANT);       /* round 1.0.0-beta1a: D9 has its option */
+    if (q->file != NULL) {
+        sk_view v;
+        sk_view_of(sc, &v);
+        return sk_file_append(ctx, q->file, sc->fc, &v, cs, b);     /* round 1.0.0-beta1b */
+    }
     sc->drew = 0;
     sc->out_live = 1.0f;
     sc->out_have_flown = 0;
@@ -1874,6 +2122,7 @@ sa1_status sa1k_append(sa1_context *ctx, sa1k_char *sc, const sa1_charset *cs, s
     }
     if (torso < 0 || !sc->have[torso]) {
         sc->last_src_ok = 0;
+        sc->pl_body_last = 0;       /* 1.0.0-beta1b2: the next pair with his body takes the plant's target at once */
         s_frame_note(sc, b, 0);     /* round 1.0.0-beta1a */
         return SA1_OK;      /* the world drew no body this pair: the hit blink blinks him too, the spin ball replaces him */
     }
@@ -2033,10 +2282,17 @@ sa1_status sa1k_append(sa1_context *ctx, sa1k_char *sc, const sa1_charset *cs, s
         pos[i][1] = pp[1] + q->scale * (pr[3] * p->off[0] + pr[4] * p->off[1] + pr[5] * p->off[2]);
         pos[i][2] = pp[2] + q->scale * (pr[6] * p->off[0] + pr[7] * p->off[1] + pr[8] * p->off[2]);
     }
-    /* round 1.0.0-beta1, the plant: the figure along up, its lowest point on Sonic's own lowest point of the pose it shows (a flight's share by w) */
+    /* round 1.0.0-beta1, the plant: the figure along up, its lowest point on Sonic's own lowest point of the pose it shows (a flight's share by w). 1.0.0-beta1b2 (F2,
+       gsa1_100_jitter.md 4.2): that is the target T of the pair; the shift S that moves him follows it smoothly (sk_plant_follow, the floor style: fix-plant), taking it at
+       once only on his first drawn pair, a pair after one without his body (the world's ball) and the drawn root jumping over 4 units; at a landing it eases on from his
+       last shift */
     sc->out_shift = 0.0;
     sc->out_floor = 0.0;
     sc->out_target = 1e30;
+    sc->out_plant_t = 0.0;
+    if (!plant) {
+        sk_plant_clear(&sc->pl);
+    }
     if (plant) {
         double ls = low_live, lm = 1e30;
         if (sc->out_have_flown && low_fly < 1e29) {
@@ -2056,34 +2312,54 @@ sa1_status sa1k_append(sa1_context *ctx, sa1k_char *sc, const sa1_charset *cs, s
             }
         }
         sc->out_target = ls;
-        for (i = 0; i < q->num_parts; i++) {
-            const uint8_t *pts = q->part_pts[i];
-            double a0, a1, a2, bb;
-            uint32_t v;
-            if (pts == NULL) {
-                continue;
-            }
-            a0 = q->scale * (up[0] * r[i][0] + up[1] * r[i][3] + up[2] * r[i][6]);
-            a1 = q->scale * (up[0] * r[i][1] + up[1] * r[i][4] + up[2] * r[i][7]);
-            a2 = q->scale * (up[0] * r[i][2] + up[1] * r[i][5] + up[2] * r[i][8]);
-            bb = up[0] * pos[i][0] + up[1] * pos[i][1] + up[2] * pos[i][2];
-            for (v = 0; v < q->part_np[i]; v++) {
-                double hgt = a0 * (double)sa1_rdf32(pts + 12u * v) + a1 * (double)sa1_rdf32(pts + 12u * v + 4u) + a2 * (double)sa1_rdf32(pts + 12u * v + 8u) + bb;
-                if (hgt < lm) {
-                    lm = hgt;
+        {
+            double zsum = 0.0;
+            uint32_t zn = 0;
+            for (i = 0; i < q->num_parts; i++) {
+                const uint8_t *pts = q->part_pts[i];
+                double a0, a1, a2, bb;
+                uint32_t v;
+                if (pts == NULL) {
+                    continue;
+                }
+                a0 = q->scale * (up[0] * r[i][0] + up[1] * r[i][3] + up[2] * r[i][6]);
+                a1 = q->scale * (up[0] * r[i][1] + up[1] * r[i][4] + up[2] * r[i][7]);
+                a2 = q->scale * (up[0] * r[i][2] + up[1] * r[i][5] + up[2] * r[i][8]);
+                bb = up[0] * pos[i][0] + up[1] * pos[i][1] + up[2] * pos[i][2];
+                for (v = 0; v < q->part_np[i]; v++) {
+                    double hgt = a0 * (double)sa1_rdf32(pts + 12u * v) + a1 * (double)sa1_rdf32(pts + 12u * v + 4u) + a2 * (double)sa1_rdf32(pts + 12u * v + 8u) + bb;
+                    if (hgt < lm) {
+                        lm = hgt;
+                    }
+                    zsum += hgt;
+                    zn++;
                 }
             }
+            sc->pl.zc = zn > 0u ? zsum / (double)zn : 0.0;
+            sc->pl.zc_ok = zn > 0u && sa1_finite((float)sc->pl.zc);
+            sc->pl.style = SK_PLANT_STYLE_FLOOR;    /* fix-plant: Mecha's feet on the floor at each step, smooth between (the owner's answer 45) */
         }
         if (ls < 1e29 && lm < 1e29) {
-            double s = ls - lm;
+            /* the events: the first drawn pair, a pair after one without his body, a landing (the floor rule's share back at once) */
+            /* the events (sk_plant_follow; his first drawn pair and a jump of the root take T at once there): after a pair without his body (the world's ball is
+               drawn as the world puts it: on from no shift) and at a landing (on from his last shift), the event's gain */
+            int ev = !sc->pl_body_last ? SK_PLANT_EV_HARD : ((sc->cw >= 1.0f && sc->pl_cw < 1.0f) ? SK_PLANT_EV_SOFT : SK_PLANT_EV_NONE);
+            double tg = ls - lm, s;
+            sc->pl.from = sc->pl.s;
+            s = sk_plant_follow(&sc->pl, tg, sc->drive.have_root ? sc->drive.pos : NULL, ev);
             for (i = 0; i < q->num_parts; i++) {
                 pos[i][0] += s * up[0];
                 pos[i][1] += s * up[1];
                 pos[i][2] += s * up[2];
             }
             sc->out_shift = s;
+            sc->out_plant_t = tg;
+        } else {
+            sk_plant_clear(&sc->pl);
         }
     }
+    sc->pl_body_last = 1;
+    sc->pl_cw = sc->cw;
     memcpy(sc->out_r, r, q->num_parts * sizeof r[0]);
     memcpy(sc->out_p, pos, q->num_parts * sizeof pos[0]);
     /* the torso's draw state (so a palette or a flash is the same); a hidden pair's: the renderer's plain one */
@@ -2174,40 +2450,17 @@ sa1_status sa1k_append(sa1_context *ctx, sa1k_char *sc, const sa1_charset *cs, s
 }
 
 /* ---- round 1.0.0-beta1a (lane b1a-mecha): THE 60 Hz FRAMES (sa1_skin.h) --------------------------------------------------------------------------------------
- * Garry's Mod draws at 60 Hz, half of its frames between two pairs, where sa1_character.c's render_interp moves each drawn part along the chord between its two places (no motion hint in a drawn row:
- * the world's hint is another row's). MEASURED (probe2, the drawn phase fitted to the rendered parts frame by frame): between two pairs of the drawn jog the parts showed no pose of the jog (up to 0.2 units
- * off any) and read as phases from 0.2 to 0.75 of the way, so the jog went in uneven 30 Hz steps; where one foot is the lowest point of one pair and the other foot of the next, both stood off the floor
- * halfway (up to 0.92 units above the line between the two pairs' lowest points). So, for a skin that plants:
- *   (1) between two pairs that both showed the drawn row on its own (w 1, no fade) the parts are posed again: the drawn row at the phase between the two (alpha of the step), on the root between the
- *       two pairs' roots, the shift between their two shifts; every vertex from its model-local point (the meshbuf's lpos) through the part's matrix;
- *   (2) then the parts and their shells move along his up between the two pairs' ups (Sonic's up axis, the floor's normal on a slope; the host's up when a pair had no drawn root), measured along
- *       it too, so that their lowest point is on the line between the two pairs' own lowest points (2 units at most: a part that came or went between the pairs is no reason to move him).
- * Nothing for a skin that does not plant, or with SA1_SKIN_ANIM_NO_PLANT. The world's own instance is not touched (finst is this step's own).
- * The fix run of the lane (its verifier v-mecha, MEASURED): nothing called this, so half of Garry's Mod's frames were render_interp's (up to +0.72 over the floor, -1.2 under it, 1.2 jumps every
- * other frame): sa1_character.c's render_build calls it now, right after render_interp; and (2) went along the host's up, which on a 12 degree slope left him up to +0.73 over it between pairs. */
-static double s_low_of(const sa1k_char *sc, const sa1_meshbuf *b, const float *pos, const float up[3])
-{
-    double low = 1e30;
-    uint32_t k, v;
-    if (b->node_v == NULL || b->node_model == NULL || b->node_fl == NULL) {
-        return low;
-    }
-    for (k = 0; k < b->nn; k++) {
-        uint32_t v0 = b->node_v[2u * k], n = b->node_v[2u * k + 1u];
-        if ((b->node_fl[k] & SA1_NODE_SKIN_GLOW) || sa1k_part_mesh(sc, b->node_model[k]) < 0 || v0 > b->nv || n > b->nv - v0) {
-            continue;
-        }
-        for (v = v0; v < v0 + n; v++) {
-            const float *p = pos + 3u * v;
-            double h = (double)up[0] * (double)p[0] + (double)up[1] * (double)p[1] + (double)up[2] * (double)p[2];
-            if (h < low) {
-                low = h;
-            }
-        }
-    }
-    return low;
-}
-
+ * Garry's Mod draws at 60 Hz and faster, most of its frames between two pairs, where sa1_character.c's render_interp moves each drawn part along the chord between its two places (no motion hint
+ * in a drawn row: the world's hint is another row's). MEASURED (beta 1a's probe2, the drawn phase fitted to the rendered parts frame by frame): between two pairs of the drawn jog the parts showed
+ * no pose of the jog (up to 0.2 units off any) and read as phases from 0.2 to 0.75 of the way, so the jog went in uneven 30 Hz steps. So, for a skin that plants: between two pairs that both showed
+ * the drawn row on its own (w 1, no fade) the parts are posed again: the drawn row at the phase between the two, on the root between the two pairs' roots, the shift between their two shifts; every
+ * vertex from its model-local point (the meshbuf's lpos) through the part's matrix. 1.0.0-beta1b2 (F3a, gsa1_100_jitter.md 4.3): the phase between them is a monotone cubic (Hermite with the
+ * Fritsch-Carlson limit) through the two pairs' phases with the two pairs' own steps as its slopes, so the jog's pace runs on without a corner at each pair (beta 1b's straight line between the two
+ * phases made the pace a step function of the pairs); at alpha 0 and 1 it is the pairs' own phase.
+ * 1.0.0-beta1b2 (F1, gsa1_100_jitter.md 4.1): NO PUSH any more. Beta 1a-1b then moved the parts along his up so that their lowest point lay on the line between the two pairs' lowest points; the
+ * lowest point jumps from one foot to the other, so the whole figure jerked at the pair rate (MEASURED 3-6 times plain Sonic's height jerk at 60-144 Hz: the owner's "jittery"). The plant's
+ * smoothed shift is in each part's matrix of a pair, so render_interp (or the re-pose above, from the two pairs' shifts) carries it.
+ * Nothing for a skin that does not plant, or with SA1_SKIN_ANIM_NO_PLANT. The world's own instance is not touched (finst is this step's own). */
 /* the part a drawn model is, -1: none */
 static int32_t s_part_of(const sa1k_state *q, uint32_t model)
 {
@@ -2230,7 +2483,7 @@ static int s_frame_pose(sa1_context *ctx, sa1k_char *sc, const sk_frame_rec *f0,
     const sa1_charset *cs = &ctx->chars[SA1_CHAR_SONIC];
     double r0[9], r1[9], rr[9], root[12], up[3], fr[SA1K_PARTS_MAX][9], pf[3], pos[SA1K_PARTS_MAX][3], low, ph, a = (double)alpha, shift;
     uint32_t i, k, v;
-    if (!f0->jog || !f1->jog || f0->row != f1->row || f1->row < 0 || !s_row_ok(cs, f1->row) || cur->lpos == NULL || cur->node_fl == NULL) {
+    if (sc->tune_repose == 0 || !f0->jog || !f1->jog || f0->row != f1->row || f1->row < 0 || !s_row_ok(cs, f1->row) || cur->lpos == NULL || cur->node_fl == NULL) {
         return 0;
     }
     if (!sc->finst_ok) {
@@ -2241,9 +2494,22 @@ static int s_frame_pose(sa1_context *ctx, sa1k_char *sc, const sk_frame_rec *f0,
         }
         sc->finst_ok = 1;
     }
-    /* the phase between the two (the drawn step is always forward and under half the loop), the root between the two roots */
+    /* the phase between the two (the drawn step is always forward and under half the loop), the root between the two roots. 1.0.0-beta1b2 (F3a): a monotone cubic through
+       (0, p0) and (1, p0 + d) with the two pairs' steps as its slopes (Fritsch-Carlson: alpha^2 + beta^2 <= 9); the line when d <= 0 or a step is not known */
     ph = s_wrap(f1->phase - f0->phase);
-    ph = fmod(f0->phase + a * ph + 1.0, 1.0);
+    if (sc->tune_repose == 1 && ph > 0.0 && f0->step > 0.0 && f1->step > 0.0 && f0->step < 0.5 && f1->step < 0.5) {
+        double m0 = f0->step, m1 = f1->step, al = m0 / ph, be = m1 / ph, r2 = al * al + be * be, a2 = a * a, a3 = a2 * a;
+        if (r2 > 9.0) {
+            double tau = 3.0 / sqrt(r2);
+            m0 = tau * al * ph;
+            m1 = tau * be * ph;
+        }
+        ph = (a3 - 2.0 * a2 + a) * m0 + (3.0 * a2 - 2.0 * a3) * ph + (a3 - a2) * m1;
+    } else {
+        ph = a * ph;
+    }
+    sc->out_frame_ph = fmod(f0->phase + ph + 1.0, 1.0);
+    ph = sc->out_frame_ph;
     m3_of(f0->root, r0);
     m3_of(f1->root, r1);
     m3_slerp(r0, r1, a, rr);
@@ -2304,12 +2570,12 @@ static int s_frame_pose(sa1_context *ctx, sa1k_char *sc, const sk_frame_rec *f0,
 
 void sa1k_frame(sa1_context *ctx, sa1k_char *sc, const sa1_meshbuf *prev, const sa1_meshbuf *cur, float alpha, float *vpos, float *vnrm)
 {
-    static const float up0[3] = { 0.0f, 1.0f, 0.0f }, o0[3] = { 0.0f, 0.0f, 0.0f }, o2[3] = { 0.0f, 2.0f, 0.0f };
     const sk_frame_rec *f0, *f1;
-    float up[3], h0[3], h2[3];
-    double lp, lc, la, dd, bound;
-    uint32_t k, v;
     int ours;
+    if (sc != NULL && sc->q->file != NULL) {
+        sk_file_frame(ctx, sc->q->file, sc->fc, sc->anim, sc->q->ident, prev, cur, alpha, vpos, vnrm);     /* round 1.0.0-beta1b */
+        return;
+    }
     if (ctx == NULL || sc == NULL || prev == NULL || cur == NULL || vpos == NULL || !sc->q->plant || (sc->anim & SA1_SKIN_ANIM_NO_PLANT) || !(alpha > 0.0f) || !(alpha < 1.0f) ||
         cur->node_v == NULL || cur->node_model == NULL || cur->node_fl == NULL) {
         return;
@@ -2321,55 +2587,12 @@ void sa1k_frame(sa1_context *ctx, sa1k_char *sc, const sa1_meshbuf *prev, const 
     if (ours && s_frame_pose(ctx, sc, f0, f1, cur, alpha, vpos, vnrm)) {
         sc->frames_posed++;
     }
-    sa1_to_host_dir(ctx, up0, up);
-    if (ours && f0->have_up && f1->have_up) {
-        /* (2) along his own up between the two pairs' (the floor's normal on a slope), not the host's */
-        float u[3], hu[3];
-        double l;
-        u[0] = (float)(f0->up[0] + (double)alpha * (f1->up[0] - f0->up[0]));
-        u[1] = (float)(f0->up[1] + (double)alpha * (f1->up[1] - f0->up[1]));
-        u[2] = (float)(f0->up[2] + (double)alpha * (f1->up[2] - f0->up[2]));
-        sa1_to_host_dir(ctx, u, hu);
-        l = sqrt((double)hu[0] * (double)hu[0] + (double)hu[1] * (double)hu[1] + (double)hu[2] * (double)hu[2]);
-        if (l > 0.5) {
-            up[0] = (float)((double)hu[0] / l);
-            up[1] = (float)((double)hu[1] / l);
-            up[2] = (float)((double)hu[2] / l);
-        }
-    }
-    sa1_to_host_point(ctx, o0, h0);
-    sa1_to_host_point(ctx, o2, h2);
-    bound = sqrt((double)(h2[0] - h0[0]) * (double)(h2[0] - h0[0]) + (double)(h2[1] - h0[1]) * (double)(h2[1] - h0[1]) + (double)(h2[2] - h0[2]) * (double)(h2[2] - h0[2]));
-    lp = s_low_of(sc, prev, prev->pos, up);
-    lc = s_low_of(sc, cur, cur->pos, up);
-    la = s_low_of(sc, cur, vpos, up);
-    if (lp > 1e29 || lc > 1e29 || la > 1e29) {
-        return;
-    }
-    dd = lp + (double)alpha * (lc - lp) - la;
-    if (!(fabs(dd) < bound)) {
-        return;
-    }
-    sc->frames_planted++;
-    if (!sc->said_frames) {
-        /* the self-check line, once a character: this render path calls sa1k_frame (sa1_character.c's render_build), so Garry's Mod's frames between two pairs are drawn here */
-        sa1_log(ctx, SA1_LOG_INFO, "skin %s: the 60 Hz frames between two pairs are drawn by sa1k_frame: his lowest point on the line between the two pairs' along his own up; in rows 12-13 his jog "
-                "posed again at the phase between them", sc->q->ident);
+    if (ours && !sc->said_smooth) {
+        /* the self-check line, once a character (gsa1_100_jitter.md 9): this render path calls sa1k_frame (sa1_character.c's render_build), and it no longer pushes him */
+        sa1_log(ctx, SA1_LOG_INFO, "skin %s: the 60 Hz frames between two pairs: %s; no push: his feet follow each pair's smoothed floor", sc->q->ident,
+                sc->tune_repose == 0 ? "each part between its two pairs, as plain Sonic's (smooth)" : "his jog posed again at the phase between them");
+        sc->said_smooth = 1;
         sc->said_frames = 1;
-    }
-    if (dd == 0.0) {
-        return;
-    }
-    for (k = 0; k < cur->nn; k++) {
-        uint32_t v0 = cur->node_v[2u * k], n = cur->node_v[2u * k + 1u];
-        if (sa1k_part_mesh(sc, cur->node_model[k]) < 0 || v0 > cur->nv || n > cur->nv - v0) {
-            continue;
-        }
-        for (v = v0; v < v0 + n; v++) {
-            vpos[3u * v] += (float)(dd * (double)up[0]);
-            vpos[3u * v + 1u] += (float)(dd * (double)up[1]);
-            vpos[3u * v + 2u] += (float)(dd * (double)up[2]);
-        }
     }
 }
 /* ---- tests ------------------------------------------------------------------------------------------------------------------------------------------ */
@@ -2417,9 +2640,295 @@ void sa1k_test_get(const sa1k_char *sc, sa1k_test_info *out)
     out->starts = sc->starts;
     out->frames_posed = sc->frames_posed;
     out->frames_planted = sc->frames_planted;
+    /* 1.0.0-beta1b2 (lane jit-plant) */
+    out->plant_t = sc->out_plant_t;
+    out->plant_s = sc->out_shift;
+    out->plant_resets = sc->pl.resets;
+    out->plant_reset_last = sc->pl.reset_last;
+    out->frame_ph = sc->out_frame_ph;
+    out->buf = sc->fr_n > 0u ? sc->fr[(sc->fr_n - 1u) & 1u].buf : NULL;
+    if (sc->fc != NULL) {
+        /* round 1.0.0-beta1b */
+        out->stitch_sealed = sc->fc->frame.stitch_sealed;
+        out->stitch_frames = sc->fc->frames_sealed;
+        out->file_frames_planted = sc->fc->frames_planted;
+        out->file_pairs = sc->fc->pairs;
+        out->plant_t = sc->fc->last_target;
+        out->plant_s = sc->fc->last_shift;
+        out->plant_resets = sc->fc->pl.resets;
+        out->plant_reset_last = sc->fc->pl.reset_last;
+        out->buf = sc->fc->fr_n > 0u ? sc->fc->fr_buf[(sc->fc->fr_n - 1u) & 1u] : NULL;
+        out->rims_held = sc->fc->frame.rims_held;
+    }
+}
+
+void sa1k_test_tune(sa1k_char *sc, double gain, int32_t target_mode, int32_t repose)
+{
+    if (sc == NULL) {
+        return;
+    }
+    sc->pl.gain = gain;
+    sc->pl.mode = target_mode;
+    sc->tune_repose = repose;
+    if (sc->fc != NULL) {
+        sc->fc->pl.gain = gain;
+        sc->fc->pl.mode = target_mode;
+    }
+}
+
+void sa1k_test_tune_band(sa1k_char *sc, int32_t on, double lo, double hi)
+{
+    if (sc == NULL) {
+        return;
+    }
+    sc->pl.tune_band = on;
+    sc->pl.tune_lo = lo;
+    sc->pl.tune_hi = hi;
+    if (sc->fc != NULL) {
+        sc->fc->pl.tune_band = on;
+        sc->fc->pl.tune_lo = lo;
+        sc->fc->pl.tune_hi = hi;
+    }
+}
+
+void sa1k_test_tune_still(sa1k_char *sc, double g)
+{
+    if (sc == NULL) {
+        return;
+    }
+    sc->pl.tune_still = g;
+    if (sc->fc != NULL) {
+        sc->fc->pl.tune_still = g;
+    }
+}
+
+void sa1k_test_tune_z(sa1k_char *sc, double d, double k)
+{
+    if (sc == NULL) {
+        return;
+    }
+    sc->pl.zd = d;
+    sc->pl.zk = k;
+    if (sc->fc != NULL) {
+        sc->fc->pl.zd = d;
+        sc->fc->pl.zk = k;
+    }
 }
 
 uint32_t sa1k_test_glow_bytes(const sa1k_char *sc)
 {
+    if (sc->q->file != NULL) {
+        /* round 1.0.0-beta1b (r1b-fix-lib): a file skin's shells live in its trees (sa1_skin_file.c sk_glow_build), not in q->glow_block */
+        uint32_t t, n = 0;
+        for (t = 0; t < SK_TREES; t++) {
+            if (sc->q->file->have_tree[t]) {
+                n += sc->q->file->tree[t].glow_bytes;
+            }
+        }
+        return n;
+    }
     return sc->q->glow_bytes;
+}
+
+/* ---- round 1.0.0-beta1b (lane r1b-lib): skins from files, the public calls (libsa1.h "skins from files"; the skin's state and pose: sa1_skin_file.c) ------------ */
+static int sk_rep_ok(const sa1_skin_report *out)
+{
+    return out == NULL || out->struct_size >= offsetof(sa1_skin_report, reason) + sizeof out->reason;
+}
+
+static int sk_is_file(const sa1_skin_desc *d)
+{
+    return d != NULL && d->struct_size >= offsetof(sa1_skin_desc, file) + sizeof d->file && d->file != NULL;
+}
+
+static void sk_rep_clear(sa1_skin_report *out)
+{
+    if (out != NULL) {
+        uint32_t ss = out->struct_size;
+        memset(out, 0, ss < sizeof *out ? ss : sizeof *out);
+        out->struct_size = ss;
+        out->slot = out->archive = 0xFFFFFFFFu;
+    }
+}
+
+sa1_status sa1_skin_check(sa1_context *ctx, const sa1_skin_desc *skin, sa1_skin_report *out)
+{
+    char ident[256];
+    sa1k_state *q;
+    if (ctx == NULL || skin == NULL || !sk_rep_ok(out)) {
+        return SA1_ERR_INVALID_ARGUMENT;
+    }
+    sk_rep_clear(out);
+    if (sk_is_file(skin)) {
+        return sk_file_load(ctx, skin, 0u, 0, out, NULL);
+    }
+    /* a disc skin answers its slot if it is loaded */
+    if (!sk_ident(skin, ident, sizeof ident)) {
+        return sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "sa1_skin_check: the skin's id or file names are too long");
+    }
+    q = sk_find(ctx, ident);
+    if (q == NULL) {
+        if (out != NULL) {
+            out->fault = SA1_SKIN_FAULT_NOT_NOW;
+        }
+        return sa1_refuse(ctx, SA1_ERR_NOT_LOADED, SA1_LOG_DEBUG, "sa1_skin_check: %s is not loaded", ident);
+    }
+    if (out != NULL) {
+        out->slot = q->slot;
+        out->archive = SA1_ARCHIVE_SKIN_FIRST + q->slot;
+        out->generation = q->generation;
+    }
+    return SA1_OK;
+}
+
+sa1_status sa1_skin_preload(sa1_context *ctx, const sa1_skin_desc *skin, sa1_skin_report *out)
+{
+    sa1k_state *q = NULL;
+    sa1_status st;
+    if (ctx == NULL || skin == NULL || !sk_rep_ok(out)) {
+        return SA1_ERR_INVALID_ARGUMENT;
+    }
+    sk_rep_clear(out);
+    if (sk_is_file(skin)) {
+        return sk_load_file(ctx, skin, &q, out);
+    }
+    st = sa1k_load(ctx, skin, &q);
+    if (st == SA1_OK && q != NULL && out != NULL) {
+        out->slot = q->slot;
+        out->archive = SA1_ARCHIVE_SKIN_FIRST + q->slot;
+        out->generation = q->generation;
+    } else if (st != SA1_OK && out != NULL) {
+        out->fault = st == SA1_ERR_LIMIT || st == SA1_ERR_NOT_LOADED ? SA1_SKIN_FAULT_NOT_NOW : SA1_SKIN_FAULT_HOST;
+        snprintf(out->reason, sizeof out->reason, "%s", sa1_last_error(ctx));
+    }
+    return st;
+}
+
+sa1_status sa1_skin_release(sa1_context *ctx, const char *id)
+{
+    char ident[256];
+    sa1k_state *q;
+    uint32_t k;
+    int n;
+    if (ctx == NULL || id == NULL || id[0] == '\0') {
+        return SA1_ERR_INVALID_ARGUMENT;
+    }
+    n = snprintf(ident, sizeof ident, "id:%s", id);
+    if (n <= 0 || (size_t)n >= sizeof ident) {
+        return SA1_ERR_INVALID_ARGUMENT;
+    }
+    q = sk_find(ctx, ident);
+    if (q == NULL) {
+        return sa1_refuse(ctx, SA1_ERR_NOT_FOUND, SA1_LOG_DEBUG, "sa1_skin_release: no skin %s is loaded", ident);
+    }
+    if (q->file == NULL) {
+        return sa1_refuse(ctx, SA1_ERR_UNSUPPORTED, SA1_LOG_DEBUG, "sa1_skin_release: %s is a disc skin: it stays until the disc is unloaded", ident);
+    }
+    if (q->file->wearers != 0u) {
+        return sa1_refuse(ctx, SA1_ERR_UNSUPPORTED, SA1_LOG_DEBUG, "sa1_skin_release: %s is worn by %u", ident, (unsigned)q->file->wearers);
+    }
+    /* the slot is kept as released: the next load takes it with generation + 1 */
+    sk_file_free(ctx, q->file);
+    q->file = NULL;
+    for (k = 0; k < 4u; k++) {
+        sa1_mem_free(ctx, q->trail_rgba[k]);
+        q->trail_rgba[k] = NULL;
+    }
+    q->trail = 0;
+    q->released = 1;
+    q->ident[0] = '\0';
+    sa1_log(ctx, SA1_LOG_INFO, "skin %s released: slot %u (archive %u) is free", ident, (unsigned)q->slot, (unsigned)(SA1_ARCHIVE_SKIN_FIRST + q->slot));
+    return SA1_OK;
+}
+
+sa1_status sa1_skin_pictures(sa1_context *ctx, const sa1_skin_desc *skin, sa1_skin_report *out)
+{
+    char ident[256];
+    sa1k_state *q;
+    sa1_skin_report *rep;
+    sa1_status st;
+    if (ctx == NULL || !sk_is_file(skin) || !sk_rep_ok(out) || skin->struct_size < offsetof(sa1_skin_desc, id) + sizeof skin->id || skin->id == NULL ||
+        !sk_ident(skin, ident, sizeof ident)) {
+        return ctx != NULL ? sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "sa1_skin_pictures: a skin from files with its id") : SA1_ERR_INVALID_ARGUMENT;
+    }
+    sk_rep_clear(out);
+    q = sk_find(ctx, ident);
+    if (q == NULL || q->file == NULL) {
+        if (out != NULL) {
+            out->fault = SA1_SKIN_FAULT_HOST;
+        }
+        return sa1_fail(ctx, SA1_ERR_NOT_LOADED, "sa1_skin_pictures: skin %s is not loaded", ident);
+    }
+    rep = (sa1_skin_report *)sa1_mem_alloc(ctx, sizeof *rep);
+    if (rep == NULL) {
+        return SA1_ERR_OUT_OF_MEMORY;
+    }
+    memcpy(rep, &q->file->rep, sizeof *rep);
+    st = sk_file_pictures(ctx, q->file, skin, rep);
+    if (st == SA1_OK) {
+        q->generation = q->file->generation;
+        rep->generation = q->generation;
+        memcpy(&q->file->rep, rep, sizeof *rep);
+        sa1_log(ctx, SA1_LOG_INFO, "skin %s: pictures made again: %u positions, generation %u", ident, (unsigned)rep->num_pics, (unsigned)q->generation);
+    }
+    if (out != NULL) {
+        uint32_t ss = out->struct_size;
+        memcpy(out, rep, ss < sizeof *rep ? ss : sizeof *rep);
+        out->struct_size = ss;
+    }
+    sa1_mem_free(ctx, rep);
+    return st;
+}
+
+sa1_status sa1_character_skin_frame(sa1_context *ctx, sa1_character_id id, sa1_skin_frame_info *out)
+{
+    sa1k_char *sc;
+    if (ctx == NULL || out == NULL || out->struct_size < 2u * sizeof(uint32_t)) {
+        return SA1_ERR_INVALID_ARGUMENT;
+    }
+    if (sa1w_character_peek(ctx, id, NULL, NULL, NULL) != SA1_OK) {
+        return SA1_ERR_NOT_FOUND;
+    }
+    sc = sa1k_char_of(ctx, id);
+    if (sc == NULL || sc->fc == NULL) {
+        return sa1_refuse(ctx, SA1_ERR_UNSUPPORTED, SA1_LOG_DEBUG, "sa1_character_skin_frame: character %d wears no skin from files", (int)id);
+    }
+    if (sc->fc->fr_n == 0u) {
+        return sa1_refuse(ctx, SA1_ERR_NOT_FOUND, SA1_LOG_DEBUG, "sa1_character_skin_frame: character %d has drawn no pair yet", (int)id);
+    }
+    sk_file_frame_info(sc->fc, out);
+    return SA1_OK;
+}
+
+/* ---- tests (sa1_skin_file.h) ---- */
+const sk_file *sa1k_test_file(const sa1k_char *sc)
+{
+    return sc != NULL ? sc->q->file : NULL;
+}
+
+sk_fchar *sa1k_test_fchar(const sa1k_char *sc)
+{
+    return sc != NULL ? sc->fc : NULL;
+}
+
+const sk_file *sa1k_test_file_of(const sa1_context *ctx, const char *id)
+{
+    char ident[256];
+    const sa1k_state *q;
+    int n = snprintf(ident, sizeof ident, "id:%s", id != NULL ? id : "");
+    if (n <= 0 || (size_t)n >= sizeof ident) {
+        return NULL;
+    }
+    q = sk_find(ctx, ident);
+    return q != NULL ? q->file : NULL;
+}
+
+int32_t sa1k_test_file_pose(sa1_context *ctx, const sa1k_char *sc, double (*D)[12], uint32_t max_nodes)
+{
+    sk_view v;
+    if (sc == NULL || sc->fc == NULL) {
+        return -1;
+    }
+    sk_view_of(sc, &v);
+    return sk_file_test_pose(ctx, sc->q->file, sc->fc, &v, &ctx->chars[SA1_CHAR_SONIC], D, max_nodes);
 }

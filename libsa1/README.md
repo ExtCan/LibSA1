@@ -12,7 +12,15 @@ globals visible to the host (everything lives in an `sa1_context`), a flat versi
 `sadc/tools/pclower.py` and run in a Dreamcast-layout arena per character (design:
 `sadc/docs/libsa1_integration.md`).
 
-## Status (0.6.1, 2026-11-09)
+## Status (0.6.3, 2026-11-22)
+
+0.6.3 (G-SA1 1.0.0 beta 1b2): Mecha Sonic and every file skin move as smoothly as Sonic at any frame rate (the plant without its per-frame push), welds from the game's own weld list where a skin fits it, and the model reader takes the valid layouts of more Mod Loader packs. 0.6.2 (G-SA1 1.0.0 beta 1b): skins from files (`SA1_API_SKIN_FILE` 1). The host hands over a skin's model files and pictures as bytes; libsa1 reads them with every offset, count and size bounded (Dreamcast and PC basic model layouts; PVMX, PVM, PRS, PVR, PNG, JPEG and DDS pictures, a magenta and black checkerboard for a missing one), tells each file's role by measure against the disc, and draws the skin over Sonic's own world at the render step, stitched where its pieces meet. The world, its state and the strict replays stay the game's (78 traces, V7, bit-exact).
+
+### 0.6.2 (2026-11-09)
+
+0.6.2 (G-SA1 1.0.0 beta 1b): skins from files (`SA1_API_SKIN_FILE` 1). The host hands over a skin's model files and pictures as bytes; libsa1 reads them with every offset, count and size bounded (Dreamcast and PC basic model layouts; PVMX, PVM, PRS, PVR, PNG, JPEG and DDS pictures, a magenta and black checkerboard for a missing one), tells each file's role by measure against the disc, and draws the skin over Sonic's own world at the render step, stitched where its pieces meet. The world, its state and the strict replays stay the game's (78 traces, V7, bit-exact).
+
+### 0.6.1 (2026-11-09)
 
 0.6.1 (G-SA1 1.0.0 beta 1a): a skin of Sonic's own tree (Mecha Sonic) keeps its feet on the floor also in the 60 Hz frames drawn between two game steps, and its jog never runs faster than Sonic's own fastest jog: `SA1_SKIN_ANIM_NO_PLANT` and `SA1_SKIN_ANIM_PACE(h)` in `SA1_COPT_SKIN_ANIM` (host deviations, render step only). The strict replays stay bit-exact (78 traces, V7).
 

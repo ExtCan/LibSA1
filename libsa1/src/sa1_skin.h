@@ -75,10 +75,10 @@ sa1_status sa1k_append(sa1_context *ctx, sa1k_char *sc, const sa1_charset *cs, s
 /* the interpolation's questions (sa1_character.c): Sonic's mesh node a part follows, -1: no part; flying: no motion hint (RM.8) */
 int32_t sa1k_part_mesh(const sa1k_char *sc, uint32_t model);
 int32_t sa1k_flying(const sa1k_char *sc);
-/* round 1.0.0-beta1a (lane b1a-mecha): THE 60 Hz FRAMES, for sa1_character.c's render_build right after render_interp: vpos / vnrm hold cur's vertices at alpha (host space). A skin that plants (D9 on)
-   has its parts posed again between two pairs that both showed its drawn row on its own (the phase, root and shift between the two), then its parts and shells moved along his up between the two
-   pairs' ups (the host's up when a pair had no drawn root) so that their lowest point at alpha is on the line between the two pairs' own lowest points (sa1_skin.c). Nothing else is touched, nothing for
-   any other skin. The character's own calls only (its tick's thread). Called by sa1_character.c's render_build (round 1.0.0-beta1a's fix run: before it, nothing called it) */
+/* round 1.0.0-beta1a (lane b1a-mecha): THE 60 Hz FRAMES, for sa1_character.c's render_build right after render_interp: vpos / vnrm hold cur's vertices at alpha (host space). 1.0.0-beta1b2 (lane
+   jit-plant, gsa1_100_jitter.md 4.1): no push any more (beta 1a-1b moved a planting skin's parts along his up so that their lowest point at alpha lay on the line between the two pairs' own lowest
+   points: the shaking the owner saw) and no re-pose by default (sa1k_test_tune's repose 1 / 2 for the tests): a skin of Sonic's own tree says its self-check line here; a file skin's seal (D13)
+   runs again at the frame (sk_file_frame). The character's own calls only (its tick's thread). Called by sa1_character.c's render_build */
 void sa1k_frame(sa1_context *ctx, sa1k_char *sc, const sa1_meshbuf *prev, const sa1_meshbuf *cur, float alpha, float *vpos, float *vnrm);
 
 /* src/sa1_character.c */
@@ -119,8 +119,27 @@ typedef struct sa1k_test_info {
     double floor_h, target_low, shift;  /* the floor along up through the drawn root, the lowest point the parts were put on, the shift along up */
     int32_t locks, starts;              /* hand-overs back to the world's row, starts that went on from it */
     int32_t frames_posed, frames_planted;   /* sa1k_frame: frames posed again between two pairs, frames whose lowest point it put on the line */
+    /* round 1.0.0-beta1b: a skin from files (0 for a disc skin): the last append's met points sealed (D13), the 60 Hz frames sealed and planted, pairs drawn */
+    uint32_t stitch_sealed, stitch_frames, file_frames_planted, file_pairs;
+    /* 1.0.0-beta1b2 (lane jit-plant; gsa1_100_jitter.md 4.2, 4.3, 5.3): D9's target T and smoothed shift S of the last append, the pairs that took their target at once
+       (and whether the last did), the phase of the last frame posed again between two pairs; the last append's buffer (the character's render meshbuf of its last
+       pair: node_v / node_model / idx tell the tests which vertices are which part); a file skin's rim points held in its last append */
+    double plant_t, plant_s;
+    uint32_t plant_resets;
+    int32_t plant_reset_last;
+    double frame_ph;
+    const sa1_meshbuf *buf;
+    uint32_t rims_held;
 } sa1k_test_info;
 void sa1k_test_get(const sa1k_char *sc, sa1k_test_info *out);
+/* 1.0.0-beta1b2 (tests only): a wearer's D9 follower (sa1_skin_file.h sk_plant): its gain (0: libsa1's), its mode (0 libsa1's, the wearer's style; 1 an alpha-beta tracker;
+   2 the envelope of the last targets then the two stages; 3 the lane's first follower, the two stages at SK_PLANT_GAIN alone) and the 60 Hz re-pose of a skin of Sonic's
+   own tree (0 none, libsa1's: render_interp's chords, as plain Sonic's; 1 the jog posed again at a monotone cubic phase, F3a; 2 at beta 1b's line between the two phases).
+   fix-plant: the band of S about T in place of libsa1's (on 0: libsa1's), the floor style's SK_PLANT_HYB_D / _K (0: libsa1's), the stand's gain (0: libsa1's) */
+void sa1k_test_tune(sa1k_char *sc, double gain, int32_t target_mode, int32_t repose);
+void sa1k_test_tune_band(sa1k_char *sc, int32_t on, double lo, double hi);
+void sa1k_test_tune_z(sa1k_char *sc, double d, double k);
+void sa1k_test_tune_still(sa1k_char *sc, double g);
 uint32_t sa1k_test_glow_bytes(const sa1k_char *sc);
 /* the sa1_frontend's state (NULL: no skin), for the same */
 sa1k_char *sa1fe_test_skin(const sa1_frontend *fe);

@@ -121,6 +121,12 @@
  *   0.6.1 1.0.0 beta 1a: a skin of Sonic's own tree (Mecha Sonic) planted on the floor at the 60 Hz frames between two pairs too
  *                    (sa1k_frame from the render), SA1_SKIN_ANIM_NO_PLANT and the jog's top pace SA1_SKIN_ANIM_PACE(h) in
  *                    SA1_COPT_SKIN_ANIM (host deviations D9, D10, render step only).
+ *   0.6.2 1.0.0 beta 1b (SA1_API_SKIN_FILE 1): skins from files the host hands over: a bounded model-file reader (Dreamcast and
+ *                    PC basic layouts), picture decoders (PVMX, PVM, PRS, PVR, PNG, JPEG, DDS) with a checkerboard for each
+ *                    missing picture, roles by measure, the stitch where a file skin's pieces meet; render step only.
+ *   0.6.3 1.0.0 beta 1b2: a skin's feet and body smooth at any frame rate (no per-frame push; a smoothed plant), welds from the
+ *                    game's own weld list and near meets at the joints the game welds, the model reader accepting the valid
+ *                    layouts of more Mod Loader packs; render step only.
  */
 #ifndef LIBSA1_H
 #define LIBSA1_H
@@ -138,7 +144,7 @@ extern "C" {
 
 #define SA1_VERSION_MAJOR 0
 #define SA1_VERSION_MINOR 6
-#define SA1_VERSION_PATCH 1
+#define SA1_VERSION_PATCH 3
 /* API version passed in sa1_host.api_version.  The library accepts a host whose
  * major version matches and whose minor version is <= the library's. */
 #define SA1_API_VERSION ((SA1_VERSION_MAJOR << 16) | SA1_VERSION_MINOR)
@@ -218,7 +224,7 @@ typedef struct sa1_host {
 typedef struct sa1_context sa1_context;
 
 SA1_API uint32_t    sa1_version(void);            /* (major << 16) | (minor << 8) | patch */
-SA1_API const char *sa1_version_string(void);     /* "0.6.1" */
+SA1_API const char *sa1_version_string(void);     /* "0.6.3" */
 SA1_API const char *sa1_status_string(sa1_status status);
 
 /* Fills `host` with defaults (struct_size, api_version, log level INFO, no callbacks). */
@@ -3491,6 +3497,7 @@ typedef struct sa1_skin_part {
     int8_t bone_end;                   /* the figure's node at the far end of this part's bone, -1: none */
     int8_t driver_bone_end;            /* Sonic's node at the far end of the joint's bone, -1: none */
 } sa1_skin_part;
+struct sa1_skin_file_desc;              /* round 1.0.0-beta1b: the section "skins from files" at the end */
 typedef struct sa1_skin_desc {
     uint32_t struct_size;              /* sizeof(sa1_skin_desc) */
     const char *model_file;            /* where the model is on the disc: its manifest name, its SHA-1, its load address, the bytes it reaches, its root object */
@@ -3519,6 +3526,8 @@ typedef struct sa1_skin_desc {
     const char *id;                    /* the skin's identity (NULL: model_file, model_root and tex_file): a later use with the same identity wears the loaded skin and reads nothing */
     int32_t base_kind;                 /* the character it is worn over: SA1_CHAR_SONIC (0) only in this version, else SA1_ERR_UNSUPPORTED */
     float trail_rgb[3];                /* the colour of the Light Speed trails (SA1_SKIN_ANIM_TRAIL, SA1_DRAW_SKIN_TRAIL), 0 to 1; all zero: the game's */
+    /* round 1.0.0-beta1b (SA1_API_SKIN_FILE 1: the section "skins from files" at the end); read when struct_size covers it (NULL: a disc skin) */
+    const struct sa1_skin_file_desc *file;   /* given: the skin's figure comes from these model files (its plain parts in beta 1b) */
 } sa1_skin_desc;
 /* Character Select's slot 0 draws the skin in place of Sonic, from the next frame (NULL: Sonic). The world, its events and the screen do not change. First use reads the disc's files */
 SA1_API sa1_status sa1_frontend_set_skin(sa1_frontend *fe, const sa1_skin_desc *skin);
@@ -3592,10 +3601,16 @@ SA1_API sa1_status sa1_frontend_set_slot_skin(sa1_frontend *fe, int32_t slot, co
                                                    FLY | GLOW | TRAIL) */
 /* A SKIN OF SONIC'S OWN TREE (round 1.0.0-beta1a; every row of its tables in Sonic's body tree, lift 0: Mecha Sonic's jog, rows 12 and 13 drawn as row 11). Two more parts of SA1_COPT_SKIN_ANIM's value,
  * both 0 in a create, so a host that never sets them gets the defaults; no other skin reads them (Metal Sonic's rows are all in the Super tree). HOST DEVIATIONS, render step only:
- *   D9  THE PLANT: the parts move along Sonic's up so that their lowest point is Sonic's own lowest point in the pose they show; in Sonic's standing, walking and running rows (0-13, 20:
- *       MEASURED on the ground) never above the floor through the drawn root: on it, or as deep as Sonic's own toes dip under it. Between two pairs (sa1_character_render with an alpha between
- *       0 and 1) the drawn jog is posed again at the phase between them and the lowest point follows the line between the two pairs' own, along his up between theirs (sa1k_frame,
- *       src/sa1_skin.h, called by the render). SA1_SKIN_ANIM_NO_PLANT turns all of it off: his parts where Sonic's would be.
+ *   D9  THE PLANT (smoothed in the release after 1.0.0-beta1b, sadc docs/research/gsa1_100_jitter.md 4.1-4.3 with its Review): once a pair the parts move along Sonic's up by a shift S.
+ *       Its target T puts their lowest point on Sonic's own lowest point in the pose they show, and in Sonic's standing, walking and running rows (0-13, 20, 30: MEASURED on the ground)
+ *       never above the floor through the drawn root: on it, or as deep as Sonic's own toes dip under it. S follows T smoothly: his drawn height goes on as its last pairs' did, pulled toward
+ *       a two-stage follower of T, and his lowest point stays at every pair within 0.30 over and 0.35 under that target but in the 8 pairs after an event (on the floor at each step,
+ *       smooth between steps: the owner's answer 45). S takes T at once on the wearer's first drawn pair, after a pair that drew none of his body (the world's ball) and when the drawn root leaves its course by more than 4 units in one
+ *       pair (a respawn, a teleport); at a landing it eases on from his last shift. Between two pairs (sa1_character_render with an alpha between 0 and 1) nothing pushes
+ *       the figure any more (beta 1a-1b put the lowest point on the line between the two pairs' own at every frame: that shook him, MEASURED 3-6 times plain Sonic's jerk): the render's
+ *       interpolation carries S in every part, his parts drawn between their two pairs' poses as plain Sonic's are (the jog posed again between two pairs, beta 1a-1b's, MEASURED rougher
+ *       in the parts' turns, 1.13-1.27 times: no longer). A foot may then sink under the floor or lift for a moment between two pairs, as plain Sonic's own do. SA1_SKIN_ANIM_NO_PLANT turns
+ *       all of it off: his parts where Sonic's would be.
  *   D10 THE JOG'S PACE: a row drawn from another of Sonic's speed loops goes on from the world's own row where that is the drawn row (no fade, no jump), steps k = racio and frame ratio times
  *       the world row's rate (the game's own step of the drawn row at that speed), but never above its top: the field PACE in hundredths of Sonic's own fastest jog (row 11 at the game's
  *       switch to row 12: 4.2853 frames a pair, MEASURED), 0 = 100 (the default), SA1_SKIN_ANIM_PACE_FREE = no top (1.0.0-beta1's 1.6 / 1.65 times the world row's rate). The pace only goes
@@ -3607,6 +3622,267 @@ SA1_API sa1_status sa1_frontend_set_slot_skin(sa1_frontend *fe, int32_t slot, co
 #define SA1_SKIN_ANIM_PACE(h)          (((uint32_t)(h) << SA1_SKIN_ANIM_PACE_SHIFT) & SA1_SKIN_ANIM_PACE_MASK)
 #define SA1_DRAW_SKIN_TRAIL            0x8000u  /* the draw is one of the skin's trails: draw SA1_TEXTURE_VARIANT_SKIN_FIRST + the skin's slot of its texture */
 #define SA1_TEXTURE_VARIANT_SKIN_FIRST 16u      /* + the skin's slot (0..15): kind 0, Sonic's SON_EFF archive, lcharge01-04 */
+/* ---- skins from files (SA1_API_SKIN_FILE 1, 1.0.0-beta1b lane r1b-lib; sadc docs/research/gsa1_100_skins.md 3.3 as revised [14.1bp] [14.1bq], with the owner's answers
+ *      37-42 of rounds plan 14.1br: beta 1b is the first of two builds, beta 1c adds Super Sonic, the upgrade pieces, the aura file and the quills) -------------------
+ * A skin whose figure comes from SA Tools model files (.sa1mdl: Ninja Basic, the Dreamcast layout; a Mod Loader mod's "basicdxmodel" files are the same files) that the
+ * host read: a sa1_skin_desc with `file` set, worn through SA1_CREATE_SKIN, SA1_FOLLOW_SKIN or sa1_frontend_set_slot_skin as a disc skin is. libsa1 opens no file and
+ * reads the host's buffers only during the call (nothing is kept but its own checked copy of the drawn trees). Its pictures (PVMX, PVM, PRS, PVR, PNG, JPEG, DDS) are
+ * decoded by libsa1 into the skin's archive SA1_ARCHIVE_SKIN_FIRST + slot; a missing one is a 64 x 64 magenta and black checkerboard (sa1_skin_file_desc.missing).
+ * The world under it is the base's, byte for byte (kind 0 only). HOST DEVIATIONS, render step only (gsa1_100_skins.md 3.11): D11 the file's trees in place of the
+ * base's body, curled body and ball (UNIT_POS, UNIT_ANG and UNIT_SCL never read; a HIDE or zero-scale part, and any part under a BREAK or zero-scale node, never drawn);
+ * D12 the link fade of the joints the world draws no frame for; D9 the plant (smoothed: "smooth skins" below; SA1_SKIN_ANIM_NO_PLANT turns it off); D13 the stitch (SA1_SKIN_ANIM_NO_STITCH,
+ * _STITCH_HALF); D6 the glow shells of the file's parts (SA1_SKIN_ANIM_GLOW, _GLOW_GAME); D8 the trails in trail_rgb's hue (SA1_SKIN_ANIM_TRAIL); H4 / H5 the missing
+ * pictures. FLY, WALK and the PACE field mean nothing to a file skin.
+ * BETA 1B DRAWS THE PLAIN PARTS ONLY. Not in this version (1.0.0-beta1c, a later round; every such name below says "beta 1c"): D14 the Super body and ball (a file skin's
+ * world is never Super capable, as every skin's: SA1_CREATE_SKIN with SA1_CREATE_SUPER_CAPABLE stays SA1_ERR_INVALID_ARGUMENT), D15 the upgrade pieces (R-U2: the
+ * world's upgrades show on a file skin as its plain parts, whatever upgrades says), D16 the aura file (AURA files are told and listed; the glow is the shells), D17 the
+ * quill sway (reserved, read by nothing). The roles of those files are still told by measure and reported, so a host can list them. */
+#define SA1_API_SKIN_FILE 1
+struct sa1_skin_file_desc;
+#define SA1_SKIN_ROLE_AUTO         0xFFFFFFFFu  /* libsa1 tells by measure (G-SA1 always hands this) */
+#define SA1_SKIN_ROLE_BODY         0u   /* required: the base body's parent list, at least 14 meshed nodes, at least half its drawn triangles textured */
+#define SA1_SKIN_ROLE_CURLED       1u   /* the base's curled shape: with meshes, drawn in the world's curled rows; without, the BODY curled */
+#define SA1_SKIN_ROLE_BALL         2u   /* one node, one mesh, each axis within 25 % of the base ball's, the smallest at least 0.70 of the largest; none: the base's own ball */
+#define SA1_SKIN_ROLE_RING         3u   /* the base's worn ring object's shape: the skin's own ring piece (3.15.1; told and listed, drawn from beta 1c) */
+#define SA1_SKIN_ROLE_SHOES        4u   /* a worn shoe object's shape: the skin's own shoe piece; right or left by the root's side (told and listed, drawn from beta 1c) */
+#define SA1_SKIN_ROLE_SUPER_BODY   5u   /* a second body-shaped file whose head rises at least 10 degrees more (3.4): drawn in Super pairs from beta 1c; told and listed in beta 1b */
+#define SA1_SKIN_ROLE_SUPER_BALL   6u   /* the second ball: drawn in Super pairs from beta 1c; told and listed in beta 1b */
+#define SA1_SKIN_ROLE_HEAD         7u   /* one node with the BODY's node 22 point count: drawn only for a BODY without a head mesh (the quill sway's original from beta 1c) */
+#define SA1_SKIN_ROLE_AURA         8u   /* the body's parent list, under 14 meshed nodes, nothing drawn textured: the game's aura passes from beta 1c (D16); told and listed */
+#define SA1_SKIN_ROLE_PICKUP_RING  9u   /* told and listed; nothing places it in this version */
+#define SA1_SKIN_ROLE_PICKUP_SHOES 10u
+#define SA1_SKIN_ROLE_OTHER        11u  /* listed, never drawn, never a refusal */
+#define SA1_SKIN_ROLES             12u
+#define SA1_SKIN_ROLE_REFUSED      0xFFu        /* sa1_skin_file_info.role of a file the parser refused */
+#define SA1_SKIN_UPGRADES_NONE     0u   /* skin.ini upgrade_model_compatibility (3.15.1): never a piece; Character Select's upgrade circle red */
+#define SA1_SKIN_UPGRADES_PARTIAL  1u   /* its own pieces only (beta 1c draws them) */
+#define SA1_SKIN_UPGRADES_FULL     2u   /* its own pieces, else the game's where the BODY fits (beta 1c draws them) */
+#define SA1_SKIN_UPGRADES_AUTO     3u   /* no such line (a Mod Loader mod): as FULL; the report's upgrades_drawn says what is drawn (beta 1b: NONE, the plain parts) */
+#define SA1_SKIN_TOLD_MEASURE      0u   /* sa1_skin_file_info.told: the role came from the measure */
+#define SA1_SKIN_TOLD_HOST         1u   /* the host's items ordered a tie the measure could not break */
+#define SA1_SKIN_TOLD_ORDER        2u   /* the sorted order broke the tie */
+#define SA1_SKIN_FILE_MAX_FILES    32u
+#define SA1_SKIN_FILE_MAX_SIZE     (4u << 20)   /* one model file */
+#define SA1_SKIN_FILE_MAX_TOTAL    (8u << 20)   /* [RS.3] all of one skin's model files (the slot's 8 MiB address window); each file at most 4 MiB */
+#define SA1_SKIN_ID_MAX            200u
+#define SA1_SKIN_NAME_MAX          260u         /* [RS2.17] a file's relative path, as I.Path and the module allow; longer: SA1_ERR_INVALID_ARGUMENT */
+#define SA1_SKIN_DRAWN_POINTS_MAX  32768u       /* [RS2.7] a drawn tree's points (3.5) */
+#define SA1_SKIN_CELL_POINTS_MAX   64u          /* [RS2.7] drawn points of a tree in one 0.02-unit cell of its rest at the skin's scale */
+#define SA1_SKIN_FAULT_NONE        0u
+#define SA1_SKIN_FAULT_FILES       1u   /* the files' fault: again only when the files change */
+#define SA1_SKIN_FAULT_NOT_NOW     2u   /* not the files' fault: no disc yet, SA1_SKINS_MAX skins loaded */
+#define SA1_SKIN_FAULT_HOST        3u   /* the description */
+/* the Mod Loader's data INI items (3.13.4) */
+#define SA1_SKIN_ITEM_OBJECT       0u   /* an item writing an object entry (modelarray) */
+#define SA1_SKIN_ITEM_ACTION       1u   /* an animation's object (actionarray, Field=object) */
+#define SA1_SKIN_ITEM_ATTACH       2u   /* an attach entry (modelsarray) */
+#define SA1_SKIN_ITEMS_MAX         4096u
+#define SA1_SKIN_LABEL_MAX         255u
+#define SA1_SKIN_LABELS_MAX        16384u       /* [RS2.5] LABL entries of all a skin's files; past it the items are dropped with one line */
+#define SA1_SKIN_FOUND_NONE        0u
+#define SA1_SKIN_FOUND_NODE        1u
+#define SA1_SKIN_FOUND_ATTACH      2u
+#define SA1_SKIN_FOUND_OTHER       3u
+#define SA1_SKIN_FOUND_KIND        4u   /* an object item naming an attach, or the reverse */
+/* the pictures (3.7) */
+#define SA1_SKIN_SET_BASE          0u   /* the base's model archive (Sonic: SONIC): BODY, CURLED, BALL, HEAD, own upgrade pieces */
+#define SA1_SKIN_SET_SUPER         1u   /* the base's Super archive (SUPERSONIC): SUPER_BODY, SUPER_BALL; none: the BASE set. Decoded only when a Super role is drawn (beta 1c) */
+#define SA1_SKIN_SET_HUD           2u   /* the base's lives icon (Sonic: CON_REGULAR texture 12) */
+#define SA1_SKIN_SETS              3u
+#define SA1_SKIN_SET_AUTO          0xFFFFFFFFu
+#define SA1_SKIN_PIC_ARCHIVE       0u   /* a PVMX or PVM (PRS-packed allowed): entry i = number i */
+#define SA1_SKIN_PIC_SINGLE        1u   /* one picture (PNG, JPEG, DDS, PVR) for `number` */
+#define SA1_SKIN_MISSING_CHECKER   0u   /* a missing picture: 64 x 64, 8 x 8 squares, FF00FF / 000000, alpha 255 (default) */
+#define SA1_SKIN_MISSING_WHITE     1u   /* 8 x 8 opaque white */
+#define SA1_SKIN_MISSING_BASE      2u   /* the base's own disc picture of the same global index, else of the same number; else the checkerboard (H4) */
+#define SA1_SKIN_TEX_NUMBERS       256u /* numbers 0..255 read in each set; a higher one draws untextured (note N4) */
+#define SA1_SKIN_TEX_MAX           128u /* archive positions a skin, dense (note N5 past it) */
+#define SA1_SKIN_PIC_FILE_MAX      (8u << 20)
+#define SA1_SKIN_PIC_ARCHIVE_MAX   (32u << 20)
+#define SA1_SKIN_PIC_TOTAL_MAX     (64u << 20)
+#define SA1_SKIN_PIC_SOURCES_MAX   544u /* 32 archives + 512 single pictures */
+#define SA1_SKIN_PIC_HELD_MAX      (32u << 20)
+#define SA1_SKIN_PIC_SIDE_MAX      4096u        /* [RS2.6] a picture's side (2,048 Adam7 / progressive JPEG, 1,024 PVR), from its header before any inflate */
+#define SA1_SKIN_PIC_PIXELS_MAX    (16u << 20)  /* [RS2.6] one picture's source pixels */
+#define SA1_SKIN_PIC_BUDGET        (32u << 20)  /* [RS2.6] source pixels decoded by one sa1_skin_preload / sa1_skin_pictures call (the colour pick's included) */
+#define SA1_SKIN_CHECK_PRS_MAX     (32u << 20)  /* [RS2.6] PRS output of one sa1_skin_check, all archives */
+#define SA1_SKIN_JPEG_SCANS_MAX    64u          /* [RS2.6] */
+#define SA1_SKIN_SRC_INFO_MAX      64u          /* [RS2.4] rows of the report's source table; num_srcs stays the true count */
+/* SA1_COPT_SKIN_ANIM of a file skin: one table (2b SK27); FLY 1, WALK 2, GLOW 4, TRAIL 8, NO_PLANT 16 and PACE (bits 8-18) are beta 1's and 1a's (FLY, WALK and PACE
+ * are ignored by a file skin). A disc skin ignores all of these. Read every pair: at once, no re-creation */
+#define SA1_SKIN_ANIM_GLOW_GAME    32u        /* the glow shells (and from beta 1c the aura file's passes) in the passes' own colours, whatever glow_rgb says (3.9.8) */
+#define SA1_SKIN_ANIM_NO_STITCH    64u        /* D13 off: the pieces rigid where they were built to meet (3.14) */
+#define SA1_SKIN_ANIM_STITCH_HALF  128u       /* D13 meets halfway (the game's weld type 1) instead of the lower piece taking the upper's points */
+#define SA1_SKIN_ANIM_SUPER_OWN    0x80000u   /* beta 1c (reserved, read by nothing in beta 1b): a Super role the files lack: the skin's BODY / BALL */
+#define SA1_SKIN_ANIM_QUILLS       0x100000u  /* beta 1c (reserved, read by nothing in beta 1b): D17 on, the game's quill passes on the file's head (the owner's answer 38: a choice, off by default) */
+#define SA1_SKIN_ANIM_AURA_SHELLS  0x200000u  /* beta 1c (reserved, read by nothing in beta 1b): D6's shells even with an AURA file (beta 1b always draws the shells) */
+#define SA1_SKIN_ANIM_UPG_SHIFT    22u        /* beta 1c (reserved, read by nothing in beta 1b): bits 22-23: 0 the skin's word, 1 never the game's pieces, 2 no piece at all */
+#define SA1_SKIN_ANIM_UPG_MASK     0xC00000u
+/* ---- smooth skins and the wider stitch (the release after 1.0.0-beta1b; sadc docs/research/gsa1_100_jitter.md 4) ---------------- */
+#define SA1_API_SKIN_SMOOTH          1
+#define SA1_SKIN_ANIM_NO_RIMS        0x1000000u  /* D13: a limb's open edge sitting in its joint's parent piece is not held there
+                                                    (gsa1_100_jitter.md 4.6); a create holds it; NO_STITCH: nothing is stitched */
+#define SA1_SKIN_ANIM_PLANT_FLOOR    0x2000000u  /* D9 of a FILE skin: its lowest point on the floor in Sonic's rows on his feet (beta
+                                                    1b's floor rule, smoothed) instead of on Sonic's own lowest point; Mecha always is */
+/* SMOOTH SKINS (SA1_API_SKIN_SMOOTH 1; the owner's answers 44-48 of 2026-11-10, sadc docs/research/gsa1_rounds_plan.md 14.1bs; render step only, every value below
+ * a host deviation behind SA1_COPT_SKIN_ANIM, nothing of the world or its replays changes):
+ *   D9 OF A FILE SKIN, once a pair: the parts move along Sonic's up by a shift S that follows its target T smoothly (two first-order stages, within 0.75 of T at every
+ *       pair but in the 8 after an event; at once on the wearer's first drawn pair and when the drawn root leaves its course by more than 4 units in one pair; after a pair that drew none of the body
+ *       (the ball, which carries the body's last shift and eases it out over its pairs), on a change of tree (curled to body and back) and on a landing (PLANT_FLOOR) it
+ *       eases on from the shift last drawn, so the figure takes no step of it; a skin without a ball of its own is shown as the base's own ball, and out of it standing
+ *       (under 0.075 units a step) takes T at once: nothing of it was drawn there, and eased it rose 0.5-0.6 units after every landing, MEASURED). By default T is Sonic's own lowest point in the pose the world drew (his welded points
+ *       on their sources) minus the skin's own lowest point as the stitch draws it: the skin's feet stand and bob where Sonic's do, only its size corrected, never
+ *       snapped to the floor (the owner's answer 44); Sonic's own model worn as a file has T within 0.001 of 0. With SA1_SKIN_ANIM_PLANT_FLOOR, T also keeps the lowest
+ *       point from standing above the floor through the drawn root in Sonic's rows on his feet (0-13, 20, 30), followed as Mecha Sonic's (beta 1b's floor rule, now
+ *       smoothed: within 0.30 over and 0.35 under it at every pair; in the 8 after an event that band is wider by what the event's shift lay outside it, halved each pair,
+ *       so a landing settles in a few pairs and no clamp is a step). Between two pairs nothing pushes the figure (beta 1b did, every frame: the jitter the owner saw):
+ *       the render's interpolation carries S. NO_PLANT: no shift (beta 1b's NO_PLANT draws, byte for byte).
+ *   D13 THE STITCH, widened only at the joints the game itself welds (the disc's own weld list of Sonic's body, read at run time: elbows, wrists, knees, toes and
+ *       fingers; never the overlap joints the game leaves open: shoulders, hips, neck, wrist to hand, ankles; the owner's answers 46 and 48): the game's own weld pairs
+ *       where the file fits them, near meets within 0.01 units at rest, and a limb's open edge held to the piece it sits against at those joints (the held "rims", by a
+ *       weight that eases off smoothly with distance, never a switch; between two pairs put on the frame's own drawing of the piece they are held to). SA1_SKIN_ANIM_NO_RIMS
+ *       leaves the rims where their own piece puts them (the met points still meet); NO_STITCH: nothing is stitched.
+ * sa1_skin_file_info, sa1_skin_report and sa1_skin_frame_info grew at their ends (the stitch's counts, its held joins, the rims and the plant's target this pair). A
+ * report is copied out up to its struct_size; sa1_skin_file_info has no struct_size of its own and sits in sa1_skin_report.file[], so a host built with an older
+ * libsa1.h must be built again with this one (G-SA1 links libsa1 statically: it always is). */
+
+typedef struct sa1_skin_file {
+    uint32_t role;                     /* SA1_SKIN_ROLE_AUTO, or a role the host names (that role's own measure says yes or no; the pickups are never told in beta 1b) */
+    const uint8_t *bytes;              /* the file as read, size bytes */
+    uint32_t size;
+    const char *name;                  /* the host's relative path, for log lines only: at most SA1_SKIN_NAME_MAX (260) bytes [RS2.17]; a log line keeps
+                                          its last 96 after "...", printable ASCII, a space kept, else '?' */
+} sa1_skin_file;
+typedef struct sa1_skin_item {         /* one [ItemN] of a Mod Loader data INI that G-SA1 kept (3.13.4) */
+    uint32_t kind;                     /* SA1_SKIN_ITEM_* */
+    uint32_t index;                    /* the PC array's index: reported, never used */
+    const char *label;                 /* label_len bytes (1..SA1_SKIN_LABEL_MAX), as written; read during the call only, never kept, logged or hashed */
+    uint32_t label_len;
+} sa1_skin_item;
+typedef struct sa1_skin_item_info { uint32_t file, found, node, also; } sa1_skin_item_info;   /* file 0xFFFFFFFF: in none; found SA1_SKIN_FOUND_*; also: other files defining it */
+typedef struct sa1_skin_pic_src {      /* one picture source (T3) */
+    uint32_t kind;                     /* SA1_SKIN_PIC_* */
+    uint32_t set;                      /* SA1_SKIN_SET_* (named after the archive, or the owner's choice) or SA1_SKIN_SET_AUTO */
+    uint32_t number;                   /* SINGLE: 0..255; ARCHIVE: 0 */
+    uint32_t group;                    /* SINGLE: its index.txt or numbered folder; a group is told and chosen as one source */
+    uint32_t gbix;                     /* SINGLE: its index.txt line's global index; 0xFFFFFFFF: none */
+    const uint8_t *bytes;              /* the whole file, or for sa1_skin_check its first bytes (1 MiB of a PVMX, 64 KiB of a picture; a PVM or PRS whole) */
+    uint32_t size, file_size;          /* [RS2.8] bytes given: every read is bounded by size; the whole file's size: only validity is judged by it
+                                          (what lies past size is known at first use and never read at the check) */
+    const char *name;                  /* the host's relative path, log lines only (SA1_SKIN_NAME_MAX, as sa1_skin_file.name) */
+} sa1_skin_pic_src;
+typedef struct sa1_skin_file_desc {
+    uint32_t struct_size;              /* sizeof(sa1_skin_file_desc) */
+    const sa1_skin_file *files;        /* sorted by the host (lower case, then bytes): the order breaks the last ties */
+    uint32_t num_files;                /* 0: wear the loaded skin of this id (SA1_ERR_NOT_LOADED, fault HOST, when there is none) */
+    uint32_t upgrades;                 /* SA1_SKIN_UPGRADES_* (beta 1b: reported, the plain parts drawn whatever it says) */
+    const sa1_skin_item *items;        /* a Mod Loader data INI's items, or NULL */
+    uint32_t num_items;                /* at most SA1_SKIN_ITEMS_MAX */
+    sa1_skin_item_info *items_out;     /* num_items entries, written by sa1_skin_check / sa1_skin_preload; may be NULL */
+    const sa1_skin_pic_src *pics;      /* sorted by the host */
+    uint32_t num_pics;
+    uint32_t missing;                  /* SA1_SKIN_MISSING_* */
+    uint32_t pic_max;                  /* 256, 512 or 1024 (0: 1024): the largest side held */
+    uint32_t life_icon;                /* 1: the skin's lives icon is made into the HUD set (a skin.ini's use_life_icon=true with its picture handed as a single of set
+                                          SA1_SKIN_SET_HUD; a Mod Loader skin: the entry carrying the base's lives icon's global index); 0: none */
+} sa1_skin_file_desc;
+/* sa1_skin_desc grows at its end (`file`, read when struct_size covers it). For a file skin id is required (at most SA1_SKIN_ID_MAX bytes; the identity is "id:" + id
+ * as for any skin); base_kind (0), scale (0: 1), glow_rgb, glow_inflate (G-SA1 hands 0.30 for every file skin: 3.9.8) and trail_rgb are read; the disc fields, the
+ * parts and the anim tables are not (they may be NULL / 0). */
+
+typedef struct sa1_skin_file_info {    /* one per file handed over, in the host's order */
+    uint32_t role, fault;              /* SA1_SKIN_ROLE_* (SA1_SKIN_ROLE_REFUSED: refused); SA1_SKIN_FAULT_* */
+    uint32_t bytes, version, nodes, depth, shape, models, points, triangles, textures, chunks;   /* the parser's numbers (3.2) */
+    uint32_t hidden, flattened, vcolors, unit_over;   /* meshed HIDE nodes; meshed zero-scale nodes; meshsets with per-corner colours; N6's nodes */
+    uint32_t votes_action, votes_object, votes_other; /* items naming this file's root as an animation's object / as an object / anything else */
+    uint32_t told; int32_t told_agrees;               /* SA1_SKIN_TOLD_*; 1 the measure agrees with the items, 0 disagrees, -1 no measure */
+    float head_rise;                                  /* EQ in degrees (3.4); 0: no head mesh */
+    float rest_height;                                /* the drawn rest's height, units */
+    uint32_t stitch_points, stitch_joins, stitch_left; float stitch_margin;   /* 3.14 */
+    /* SA1_API_SKIN_SMOOTH (gsa1_100_jitter.md 4.7, 4.8): the widened stitch's counts (stitch_points is exact + game + near) */
+    uint32_t stitch_exact;                /* points met by the exact rule (1e-4 units at rest, beta 1b's) */
+    uint32_t stitch_near;                 /* points met within 0.01 units at rest at a joint the game welds (FW1) */
+    uint32_t stitch_rims;                 /* open-edge points held to the piece they sit against at a joint the game welds (FW2) */
+    uint32_t stitch_rim_joins;            /* joints with a held edge */
+    uint32_t stitch_open;                 /* open-edge points near a welded joint's other piece that are neither met nor held */
+    float stitch_open_far;                /* the farthest of those from the other piece at rest, units (0: none) */
+    uint32_t stitch_game;                 /* points met by the game's own weld pairs, where the file fits them (FW0) */
+    uint32_t stitch_game_joints;          /* the game's weld entries applied ("game welds: <n> joints") */
+} sa1_skin_file_info;
+typedef struct sa1_skin_pic_info {     /* one per archive position, in position order (tex 4.1) */
+    uint8_t  set, status, fill, format;   /* status: OK 0, NO_SOURCE 1, NO_ENTRY 2, REFUSED 3, OVER 4; fill 0xFF: the picture, else SA1_SKIN_MISSING_*;
+                                             format 1 PNG, 2 JPEG, 3 DDS, 4 PVR */
+    uint16_t number, source, entry;       /* the texture number; the host's pics index (0xFFFF none); the entry in an archive */
+    uint16_t src_w, src_h, w, h;          /* the picture's own size; as held */
+    uint8_t  alpha, why, reduced, resampled;
+} sa1_skin_pic_info;
+typedef struct sa1_skin_src_info {     /* one per archive and per group handed over, in the host's order (at most SA1_SKIN_SRC_INFO_MAX rows) */
+    uint16_t source; uint8_t kind, set, how, fault;   /* how: 0 named, 1 the owner's choice, 2 by measure, 3 a candidate not chosen, 4 matched no set,
+                                                         [RS2.3] 5 picked by colour among candidates (3.7 T3) */
+    uint16_t entries; uint16_t score[SA1_SKIN_SETS]; uint8_t by_names;
+    uint16_t colour;                   /* [RS2.3] the colour distance x 10 to the base's disc set (0xFFFF: not measured) */
+} sa1_skin_src_info;
+typedef struct sa1_skin_report {
+    uint32_t struct_size;
+    uint32_t fault;                    /* the skin's: SA1_SKIN_FAULT_* */
+    char reason[160];                  /* the first refusal in plain words: numbers and the host's file names only */
+    uint32_t slot, archive, generation;   /* archive 64 + slot (0xFFFFFFFF for sa1_skin_check); generation + 1 at each re-take of a slot or re-make of pictures */
+    uint32_t roles_drawn, roles_unused;   /* bits 1u << SA1_SKIN_ROLE_* (beta 1b draws BODY, CURLED with meshes, BALL and HEAD; every other told role is unused) */
+    uint32_t num_files;
+    sa1_skin_file_info file[SA1_SKIN_FILE_MAX_FILES];
+    uint32_t parts, points, triangles;    /* the BODY as drawn */
+    uint32_t ball_points, ball_triangles; /* the BALL; 0: the base's own */
+    uint32_t super_parts, super_points, super_triangles, super_ball_triangles;   /* the Super roles as told (drawn from beta 1c); 0: none */
+    float disc_head_rise[2];              /* the disc's Sonic and Super body, once a load (3.4) */
+    uint32_t items_found, items_missing, items_other, roles_disagree;           /* 3.13.5 */
+    uint32_t upg_own, upg_fit, upgrades_drawn; float upg_dist[4];               /* 3.15.1, beta 1c: 0, 0, SA1_SKIN_UPGRADES_NONE and 0 in beta 1b (plain parts) */
+    uint32_t aura_parts, aura_triangles, quills_points, quills_moved;           /* 3.15.2 (the AURA file as told), 3.15.3 (beta 1c: 0) */
+    uint16_t stitch_join[16][3];          /* the BODY's first 16 joins: source node, destination node, points */
+    uint32_t num_pics; sa1_skin_pic_info pic[SA1_SKIN_TEX_MAX];
+    uint32_t num_srcs; sa1_skin_src_info src[SA1_SKIN_SRC_INFO_MAX];   /* [RS2.4] num_srcs the true count; at most 64 rows written, the log
+                                                                           says "<n> more not listed" (up to about 98 sources: 32 archives, 64
+                                                                           folder groups, the numbered group, a root index.txt, the HUD single) */
+    uint32_t pics_bytes_held, pics_ms, bytes_held;
+    /* lane r1b-lib, beta 1b (the owner-folder check OF and the self-check lines) */
+    uint32_t cell_points;                 /* [RS2.7] the most drawn points of the BODY's rest in one 0.02-unit cell (SA1_SKIN_CELL_POINTS_MAX caps a part) */
+    uint32_t curled_parts, curled_triangles;   /* the CURLED file as drawn; 0: the BODY is drawn curled */
+    uint32_t head_used;                   /* 1: the HEAD file is drawn at node 22 (the BODY has no head mesh) */
+    /* SA1_API_SKIN_SMOOTH (gsa1_100_jitter.md 4.7, 4.8) */
+    uint16_t stitch_rim_join[16][3];      /* the BODY's first 16 joints with held edges: source node, destination node, points held */
+} sa1_skin_report;
+typedef struct sa1_skin_frame_info {   /* the last pair of a character wearing a file skin, for the host's self-check lines (3.15) */
+    uint32_t struct_size, pairs;
+    uint32_t upg_shown, upg_own_drawn, upg_game_drawn, upg_plain;   /* beta 1c's R-U1 / R-U2: 0 in beta 1b */
+    uint32_t aura_passes, aura_parts, quills_found, quills_moved; float quills_largest; int32_t quills_ang[3];   /* aura_passes: the game's passes noted this
+                                                                                                                  pair (the shells drew in them); the rest beta 1c */
+    uint32_t super_pair, stitch_sealed;   /* super_pair: beta 1c, 0 in beta 1b; stitch_sealed: met points sealed this pair (D13) */
+    /* lane r1b-lib, beta 1b */
+    uint32_t parts, triangles;            /* the file's parts and triangles drawn this pair (the shells not counted) */
+    uint32_t ball, curled;                /* 1: the BALL / the CURLED file was drawn this pair */
+    float plant_shift;                    /* D9's shift along up this pair, units */
+    /* SA1_API_SKIN_SMOOTH (gsa1_100_jitter.md 4.2, 4.7, 4.8) */
+    uint32_t rims_held;                   /* D13: rim points held this pair (0 with NO_RIMS or NO_STITCH) */
+    float plant_target;                   /* D9's target T this pair, units (plant_shift is the smoothed S that follows it; 0 with NO_PLANT) */
+} sa1_skin_frame_info;
+
+/* Parse, tell the roles and the picture sets, fit against the base; keep nothing, take no slot, decode no picture. Game thread, the disc loaded */
+SA1_API sa1_status sa1_skin_check(sa1_context *ctx, const sa1_skin_desc *skin, sa1_skin_report *out);
+/* Load (or find) the skin now, decode its used pictures, and report; every later wear of the same id reads nothing. Game thread */
+SA1_API sa1_status sa1_skin_preload(sa1_context *ctx, const sa1_skin_desc *skin, sa1_skin_report *out);
+/* A file skin nothing wears (no character, follower or Character Select slot): its slot, archive and memory are free. SA1_ERR_NOT_FOUND: no such skin loaded;
+ * SA1_ERR_UNSUPPORTED: worn (sa1_last_error says by how many) or a disc skin (those stay until the disc is unloaded) */
+SA1_API sa1_status sa1_skin_release(sa1_context *ctx, const char *id);
+/* T10: re-make the pictures of the loaded file skin skin->id from skin->file's pics / missing / pic_max (num_files 0), in place: the same slot and
+ * archive, generation + 1, every wearer at once. Game thread, between ticks. The old positions' pixel pointers become invalid */
+SA1_API sa1_status sa1_skin_pictures(sa1_context *ctx, const sa1_skin_desc *skin, sa1_skin_report *out);
+/* T11: decodes libsa1's own sample files (no game or mod byte) and compares each RGBA's CRC-32; SA1_OK and "PNG ok, JPEG ok, ..." or the first failure.
+ * (Defined with the decoders, src/sa1_skin_pics.c, lane r1b-pics) */
+SA1_API sa1_status sa1_skin_pictures_selftest(char *line, uint32_t line_size);
+/* SA1_ERR_NOT_FOUND: no pair yet (or no such character); SA1_ERR_UNSUPPORTED: not a file skin */
+SA1_API sa1_status sa1_character_skin_frame(sa1_context *ctx, sa1_character_id id, sa1_skin_frame_info *out);
+/* SUPER SONIC ON A FILE SKIN (3.12) is beta 1c: in beta 1b SA1_CREATE_SKIN with SA1_CREATE_SUPER_CAPABLE stays SA1_ERR_INVALID_ARGUMENT for every skin, a file skin
+ * included (beta 1c: only for a file skin, kind 0, super_flags with SA1_SUPER_GENERAL). The Super roles' numbers are reported all the same. */
+
 #ifdef __cplusplus
 }
 #endif
