@@ -374,7 +374,7 @@ static void tris_free(tris *t)
     memset(t, 0, sizeof *t);
 }
 
-/* objects_only: only SA1_DRAW_OBJECT draws (a character world's render) */
+/* objects_only: only SA1_DRAW_OBJECT draws (a character world's render); 2: and no blob shadow (SA1_DRAW_SHADOW) */
 static void tris_of(const sa1_render *r, const float org[3], int objects_only, tris *o)
 {
     uint32_t i, t, k;
@@ -386,6 +386,9 @@ static void tris_of(const sa1_render *r, const float org[3], int objects_only, t
         const sa1_draw *d = &r->draws[i];
         if (objects_only && !(d->flags & SA1_DRAW_OBJECT)) {
             continue;
+        }
+        if (objects_only == 2 && (d->flags & SA1_DRAW_SHADOW)) {
+            continue;                   /* 1.0.0-beta2: an iron ball's record without its blob shadow, as its picture */
         }
         if (o->nd < 128u) {
             o->tex[o->nd][0] = d->archive;
@@ -1443,10 +1446,10 @@ static void t_arguments(void)
     s4 = padd(ctx, SA1_CHAR_SONIC, SA1_OBJTYPE_O_GRING, n16, 1, 0, NULL, &id);
     s8 = padd(ctx, SA1_CHAR_SONIC, SA1_OBJTYPE_RING, ringm1, 1, 0, NULL, &id);
     sm = padd(ctx, SA1_CHAR_SONIC, SA1_OBJTYPE_O_GRING, far_line, 1, 0, NULL, &id);
-    s9 = padd(ctx, SA1_CHAR_SONIC, 5u, zero, 1, 0, NULL, &id);
+    s9 = padd(ctx, SA1_CHAR_SONIC, 29u, zero, 1, 0, NULL, &id);   /* 1.0.0-beta2: 5..28 are rows now; 29 is the next id */
     CHECK(s1 == SA1_ERR_INVALID_ARGUMENT && s4 == SA1_ERR_INVALID_ARGUMENT && s8 == SA1_ERR_UNSUPPORTED &&
           sm == SA1_ERR_LIMIT && s9 == SA1_ERR_INVALID_ARGUMENT, "contents 9: %s; n 16: %s; a RING with params "
-          "(-1, 0, 0): %s (review R.20); a line reaching 1,600 u: %s; type 5: %s", sa1_status_string(s1),
+          "(-1, 0, 0): %s (review R.20); a line reaching 1,600 u: %s; type 29: %s", sa1_status_string(s1),
           sa1_status_string(s4), sa1_status_string(s8), sa1_status_string(sm), sa1_status_string(s9));
     s1 = padd(ctx, SA1_CHAR_SONIC, SA1_OBJTYPE_RING, zero, 0, 0, NULL, &id);
     s4 = padd(ctx, SA1_CHAR_SONIC, SA1_OBJTYPE_RING, zero, 3, 0, NULL, &id);
@@ -1485,8 +1488,8 @@ static void t_arguments(void)
         }
         memset(&t, 0, sizeof t);
         t.struct_size = sizeof t;
-        CHECK(ok && sa1_preview_type_get(ctx, 5, &t) == SA1_ERR_NOT_FOUND, "sa1_preview_type_get: the four types "
-              "available with rotations OUTER, INNER, NONE, OUTER; type 5 NOT_FOUND");
+        CHECK(ok && sa1_preview_type_get(ctx, 29, &t) == SA1_ERR_NOT_FOUND, "sa1_preview_type_get: the four types "
+              "available with rotations OUTER, INNER, NONE, OUTER; type 29 NOT_FOUND");
     }
 #if defined(SA1_PREVIEW_BOARD)
     {
@@ -1740,6 +1743,659 @@ static void t_cost(void)
 }
 
 /* ---- main ----------------------------------------------------------------------------------------------------------- */
+/* ==== 1.0.0-beta2 (lane b2-o-lib; sadc docs/research/gsa1_100_plan.md 3.6, 6.3; gsa1_100_set.md 11.2 rule 5, 13.2): 100-A's
+ *      pictures. The springs, the wide spring, the dash panel and a jump panel (each "full" rotation: SA1_PREVIEW_ROT_OUTER)
+ *      against the same record in a character world of every kind, as "parity" does for the four types; the volumes have
+ *      no picture; settle 0 measured. ======================================================================================= */
+typedef struct apdesc {
+    const char *name;
+    uint32_t type;
+    float p[3];
+} apdesc;
+static const apdesc k_adesc[] = {
+    { "SPRING", SA1_OBJTYPE_SPRING, { 0, 0, 0 } },
+    { "SPRINGB", SA1_OBJTYPE_SPRINGB, { 10, 2, 0 } },
+    { "O SPRING H", SA1_OBJTYPE_O_SPRING_H, { 1, 1, 0 } },
+    { "O AXPNL", SA1_OBJTYPE_O_AXPNL, { 0, 0, 0 } },
+    { "O JPanel 1", SA1_OBJTYPE_O_JPANEL, { 1, 0, 0 } },
+    { "O JPanel 7", SA1_OBJTYPE_O_JPANEL, { 7, 0, 0 } },
+};
+#define AP_N (sizeof k_adesc / sizeof k_adesc[0])
+
+static void t_atypes(void)
+{
+    sa1_context *ctx = g_ctx;
+    static const uint32_t at[4] = { 1, 3, 23, 30 };
+    const float rec_pos[3] = { 60.0f, 20.0f, 0.0f }, zero[3] = { 0, 0, 0 }, far_pos[3] = { 2500.0f, 20.0f, 0.0f };
+    uint32_t ki, di, p, j, ty, ok_types = 1, bad_all = 0, compared_all = 0, nodraw = 0;
+    printf("atypes (plan 3.6): 100-A's pictures - every kind, a copy against the same record in a character world (pairs 1, "
+           "3, 23, 30 after SPAWNED); the volumes have none\n");
+    for (ty = SA1_OBJTYPE_C_CUBE; ty <= SA1_OBJTYPE_O_JPANEL; ty++) {
+        sa1_preview_type pt;
+        int want = ty >= SA1_OBJTYPE_SPRING;
+        memset(&pt, 0, sizeof pt);
+        pt.struct_size = sizeof pt;
+        ok_types &= sa1_preview_type_get(ctx, ty, &pt) == SA1_OK && pt.available == (uint32_t)want &&
+                    (!want || (pt.rotation == SA1_PREVIEW_ROT_OUTER && pt.settle_steps == 4u));
+    }
+    {
+        uint32_t id = 0;
+        sa1_status sv = padd(ctx, SA1_CHAR_SONIC, SA1_OBJTYPE_C_CUBE, zero, 1, 0, NULL, &id);
+        CHECK(ok_types && sv == SA1_ERR_UNSUPPORTED, "sa1_preview_type_get: the volumes 5-8 not available (no picture: a "
+              "copy %s), SPRING .. O JPanel available, ROT_OUTER, settle 4", sa1_status_string(sv));
+    }
+    floor_of(ctx, 10.0f);
+    for (ki = 0; ki < 6; ki++) {
+        int32_t kind = k_kinds[ki];
+        sa1_character_id id = mk(ctx, kind, 0.0f, 1.0f, 0.0f);
+        uint32_t cp[AP_N], bad = 0, compared = 0;
+        tris a, b;
+        memset(&a, 0, sizeof a);
+        memset(&b, 0, sizeof b);
+        if (!id) {
+            CHECK(0, "%s: no character world", k_kname[kind]);
+            continue;
+        }
+        sa1_preview_clear(ctx);
+        for (p = 0; p < 4; p++) {
+            tick(ctx, id);
+        }
+        for (di = 0; di < AP_N; di++) {
+            const apdesc *D = &k_adesc[di];
+            uint32_t rid = rec_add(ctx, D->type, rec_pos, D->p, NULL, SA1_SET_STATE_PRESENT, 0), ok = 1, rid0 = 0;
+            sa1_status st;
+            char why[160] = "";
+            if (D->type == SA1_OBJTYPE_O_JPANEL) {
+                /* set 10.4: the world's panels need a panel 0 (it draws only in the game's debug mode) */
+                rid0 = rec_add(ctx, D->type, far_pos, zero, NULL, SA1_SET_STATE_PRESENT, 0);
+            }
+            st = padd(ctx, kind, D->type, D->p, SA1_SET_STATE_PRESENT, 0, NULL, &cp[di]);
+            if (!rid || st != SA1_OK) {
+                CHECK(0, "%s %s: record %u, copy %s (%s)", k_kname[kind], D->name, rid, sa1_status_string(st),
+                      sa1_last_error(ctx));
+                cp[di] = 0;
+                continue;
+            }
+            for (p = 1, j = 0; p <= 30; p++) {
+                const sa1_render *rr = NULL, *rc = NULL;
+                double worst = 0.0;
+                tick(ctx, id);
+                ptick(ctx);
+                if (p != at[j]) {
+                    continue;
+                }
+                j++;
+                sa1_character_render(ctx, id, 1.0f, &rr);
+                sa1_preview_render(ctx, cp[di], 1.0f, &rc);
+                tris_of(rr, rec_pos, 1, &a);
+                tris_of(rc, zero, 0, &b);
+                compared++;
+                nodraw += b.nt == 0;
+                if (!tris_same(&a, &b, 0.01, &worst, why, sizeof why)) {
+                    if (ok) {
+                        printf("        %s %s pair %u: record / copy: %s\n", k_kname[kind], D->name, p, why);
+                    }
+                    ok = 0;
+                }
+                if (g_verbose && j == 4) {
+                    printf("        %s %-12s draws %u triangles %u, worst %.6f\n", k_kname[kind], D->name, b.nd, b.nt, worst);
+                }
+            }
+            bad += !ok;
+            sa1_set_remove(ctx, rid);
+            if (rid0) {
+                sa1_set_remove(ctx, rid0);
+            }
+            sa1_preview_remove(ctx, cp[di]);
+            for (p = 0; p < 3; p++) {
+                tick(ctx, id);
+                ptick(ctx);
+            }
+        }
+        tris_free(&a);
+        tris_free(&b);
+        bad_all += bad;
+        compared_all += compared;
+        CHECK(bad == 0 && compared == 4u * AP_N, "%s: %u descriptions x 4 pairs equal the SET path (draws, triangles, "
+              "positions within 0.01)", k_kname[kind], (unsigned)AP_N);
+        sa1_character_destroy(ctx, id);
+    }
+    /* the first pair (the exec of age 1: the type's init, which draws nothing, in a character world as here) excepted */
+    CHECK(nodraw == 6u * AP_N, "every copy drew at pairs 3, 23 and 30 (%u of %u compared pairs without a triangle: the "
+          "%u first pairs)", (unsigned)nodraw, (unsigned)compared_all, (unsigned)(6u * AP_N));
+    sa1_preview_clear(ctx);
+    (void)bad_all;
+    /* settle (as "settle" for the boxes): the steps until a new copy draws at its final size, against settle_steps */
+    {
+        float bb[AP_N][13][6];
+        uint32_t ids[AP_N], k, q, i, good = 0;
+        for (k = 0; k < AP_N; k++) {
+            ids[k] = 0;
+            padd(ctx, SA1_CHAR_SONIC, k_adesc[k].type, k_adesc[k].p, 1, 0, NULL, &ids[k]);
+        }
+        for (q = 1; q <= 12; q++) {
+            ptick(ctx);
+            for (k = 0; k < AP_N; k++) {
+                sa1_preview_info pi;
+                memset(&pi, 0, sizeof pi);
+                pi.struct_size = sizeof pi;
+                sa1_preview_info_get(ctx, ids[k], &pi);
+                memcpy(bb[k][q], pi.bounds, sizeof pi.bounds);
+            }
+        }
+        for (k = 0; k < AP_N; k++) {
+            sa1_preview_type pt;
+            uint32_t first = 0;
+            memset(&pt, 0, sizeof pt);
+            pt.struct_size = sizeof pt;
+            sa1_preview_type_get(ctx, k_adesc[k].type, &pt);
+            for (q = 12; q >= 1; q--) {
+                int same = 1;
+                for (i = 0; i < 6; i++) {
+                    same &= fabsf(bb[k][q][i] - bb[k][12][i]) < 1e-4f;
+                }
+                if (!same) {
+                    break;
+                }
+                first = q;
+            }
+            if (g_verbose) {
+                for (q = 1; q <= 12; q++) {
+                    printf("        %-12s pair %2u bounds %.3f %.3f %.3f  %.3f %.3f %.3f\n", k_adesc[k].name, (unsigned)q,
+                           (double)bb[k][q][0], (double)bb[k][q][1], (double)bb[k][q][2], (double)bb[k][q][3],
+                           (double)bb[k][q][4], (double)bb[k][q][5]);
+                }
+            }
+            if (k_adesc[k].type == SA1_OBJTYPE_O_AXPNL) {
+                /* the dash panel pulses (its own animation): drawn from pair 2, the same every 4 pairs from there */
+                int per = bb[k][1][3] == bb[k][1][0] && bb[k][2][3] > bb[k][2][0];
+                for (q = 2; q + 4u <= 12u; q++) {
+                    for (i = 0; i < 6; i++) {
+                        per &= fabsf(bb[k][q][i] - bb[k][q + 4u][i]) < 1e-4f;
+                    }
+                }
+                first = per ? 2u : 0u;
+            }
+            good += first >= 1 && 2u * first >= pt.settle_steps && (first == 1 || 2u * (first - 1u) < pt.settle_steps);
+            printf("        %-12s drawn at its %s size from pair %u (settle_steps %u)\n", k_adesc[k].name,
+                   k_adesc[k].type == SA1_OBJTYPE_O_AXPNL ? "pulsing (period 4 pairs)" : "final", (unsigned)first,
+                   (unsigned)pt.settle_steps);
+        }
+        CHECK(good == AP_N, "settle_steps of 100-A's pictures agree with the first pair at the final size (%u of %u)",
+              (unsigned)good, (unsigned)AP_N);
+        sa1_preview_clear(ctx);
+    }
+}
+
+/* set 11.2 rule 5: a description's raw words have a record's meaning and checks */
+static void t_awords(void)
+{
+    sa1_context *ctx = g_ctx;
+    sa1_preview_desc d;
+    uint32_t id = 0;
+    sa1_status s1, s2, s3;
+    printf("awords (11.2 rule 5): raw words in a description, checked as a record's\n");
+    sa1_preview_clear(ctx);
+    memset(&d, 0, sizeof d);
+    d.struct_size = sizeof d;
+    d.kind = SA1_CHAR_SONIC;
+    d.type = SA1_OBJTYPE_SPRING;
+    d.state = SA1_SET_STATE_PRESENT;
+    d.flags = SA1_SET_REC_RAW_X;        /* SPRING reads no raw word */
+    d.raw_ang[0] = 1;
+    s1 = sa1_preview_add(ctx, &d, &id);
+    d.flags = 0;
+    d.reserved = 1;
+    s2 = sa1_preview_add(ctx, &d, &id);
+    d.reserved = 0;
+    d.raw_ang[0] = 0x1234;              /* a word without its flag: 0, the copy is made */
+    s3 = sa1_preview_add(ctx, &d, &id);
+    CHECK(s1 == SA1_ERR_INVALID_ARGUMENT && s2 == SA1_ERR_INVALID_ARGUMENT && s3 == SA1_OK, "a word on an axis SPRING does "
+          "not read: %s; reserved 1: %s; a word without its flag (ignored): %s", sa1_status_string(s1),
+          sa1_status_string(s2), sa1_status_string(s3));
+    sa1_preview_clear(ctx);
+}
+
+/* ==== 1.0.0-beta2 (lane b2-o-lib step 3; sadc docs/research/gsa1_100_plan.md 3.6, 6.3; r3 7.3; R100.1): 100-B's pictures.
+ *      "btypes": each B type with a picture (the checkpoint, the spikes, the iron ball, the bouncing iron ball O FeBJG, the
+ *      four rockets: ROT_OUTER) against the same record in a character world of every kind, as "atypes"; the switch and the
+ *      line rings have none (the switch's display 8C067778 draws only with a player within 410, and a showcase has none). A
+ *      rocket's record targets 100 units along +x from itself, the showcase's own target (sa1_world_preview.c); an iron
+ *      ball's record is compared without its blob shadow (its picture leaves it out: a showcase has no ground below it).
+ *      "bshow": every B picture at once in each kind's showcase for 300 pairs (plan 3.6's trap: a showcase has no player,
+ *      and the checkpoint reads players): no fault, every copy draws; then each type alone in Sonic's showcase: the first
+ *      pair it draws whole (its triangles over 150 pairs; the spikes against their own cycle of 70 pairs) against
+ *      settle_steps, its capture records a pair against the table's bound, the iron ball's picture without a shadow and
+ *      within SA1PV_REACH of its slot; O FeBJG's "ground move" draws as without it. ===================================== */
+typedef struct bpdesc {
+    const char *name;
+    uint32_t type;
+    float p[3];
+    uint32_t flags;
+    uint16_t raw[3];
+} bpdesc;
+static const bpdesc k_bdesc[] = {
+    { "O Save Point", SA1_OBJTYPE_O_SAVE_POINT, { 0, 0, 0 }, 0, { 0, 0, 0 } },
+    { "O TOGE 2 x 3", SA1_OBJTYPE_O_TOGE, { 2, 0, 3 }, SA1_SET_REC_RAW_X, { 0x4000, 0, 0 } },
+    { "O IRONB 5", SA1_OBJTYPE_O_IRONB, { 5, 0, 1 }, SA1_SET_REC_RAW_Y, { 0, 0x100, 0 } },
+    { "O IRONB 5 x 2", SA1_OBJTYPE_O_IRONB, { 5, 20, 1010 }, SA1_SET_REC_RAW_Y, { 0, 0x200, 0 } },
+    { "O FeBJG", SA1_OBJTYPE_O_FEBJG, { 40, 2, 0 }, 0, { 0, 0, 0 } },
+    { "Rocket H", SA1_OBJTYPE_ROCKET_H, { 0, 0, 0 }, 0, { 0, 0, 0 } },
+    { "Rocket V", SA1_OBJTYPE_ROCKET_V, { 0, 0, 0 }, 0, { 0, 0, 0 } },
+    { "Rocket HS", SA1_OBJTYPE_ROCKET_HS, { 0, 0, 0 }, SA1_SET_REC_RAW_X, { 2, 0, 0 } },
+    { "Rocket VS", SA1_OBJTYPE_ROCKET_VS, { 0, 0, 0 }, SA1_SET_REC_RAW_X, { 2, 0, 0 } },
+};
+#define BP_N (sizeof k_bdesc / sizeof k_bdesc[0])
+/* the settle and records probe: one description per type and its own cycle in pairs (0: still; the spikes: down 60 steps,
+   rising 10, up 60, falling 10). O FeBJG at height 0 stays down; its ring of dust (sprites) comes every 33 pairs. */
+typedef struct bsdesc {
+    bpdesc d;
+    uint32_t period;
+} bsdesc;
+static const bsdesc k_bstill[] = {
+    { { "O Save Point", SA1_OBJTYPE_O_SAVE_POINT, { 0, 0, 0 }, 0, { 0, 0, 0 } }, 0 },
+    { { "O TOGE 16 x 16", SA1_OBJTYPE_O_TOGE, { 16, 0, 16 }, 0, { 0, 0, 0 } }, 70 },
+    { { "O IRONB 50", SA1_OBJTYPE_O_IRONB, { 50, 0, 1 }, 0, { 0, 0, 0 } }, 0 },
+    { { "O IRONB 50 x 2", SA1_OBJTYPE_O_IRONB, { 50, 0, 0 }, 0, { 0, 0, 0 } }, 0 },
+    { { "O FeBJG", SA1_OBJTYPE_O_FEBJG, { 0, 0, 0 }, 0, { 0, 0, 0 } }, 0 },
+    { { "Rocket H", SA1_OBJTYPE_ROCKET_H, { 0, 0, 0 }, 0, { 0, 0, 0 } }, 0 },
+    { { "Rocket V", SA1_OBJTYPE_ROCKET_V, { 0, 0, 0 }, 0, { 0, 0, 0 } }, 0 },
+    { { "Rocket HS", SA1_OBJTYPE_ROCKET_HS, { 0, 0, 0 }, SA1_SET_REC_RAW_X, { 2, 0, 0 } }, 0 },
+    { { "Rocket VS", SA1_OBJTYPE_ROCKET_VS, { 0, 0, 0 }, SA1_SET_REC_RAW_X, { 2, 0, 0 } }, 0 },
+};
+#define BS_N (sizeof k_bstill / sizeof k_bstill[0])
+
+static int b_rocket(uint32_t type)
+{
+    return type >= SA1_OBJTYPE_ROCKET_H && type <= SA1_OBJTYPE_ROCKET_VS;
+}
+
+static sa1_status padd_b(sa1_context *ctx, int32_t kind, const bpdesc *D, uint32_t *id)
+{
+    sa1_preview_desc d;
+    memset(&d, 0, sizeof d);
+    d.struct_size = sizeof d;
+    d.kind = kind;
+    d.type = D->type;
+    memcpy(d.params, D->p, sizeof d.params);
+    d.state = SA1_SET_STATE_PRESENT;
+    d.flags = D->flags;
+    memcpy(d.raw_ang, D->raw, sizeof d.raw_ang);
+    return sa1_preview_add(ctx, &d, id);
+}
+
+static uint32_t rec_add_b(sa1_context *ctx, const bpdesc *D, const float pos[3])
+{
+    sa1_set_record r;
+    uint32_t id = 0;
+    memset(&r, 0, sizeof r);
+    r.struct_size = sizeof r;
+    r.type = D->type;
+    memcpy(r.position, pos, sizeof r.position);
+    memcpy(r.params, D->p, sizeof r.params);
+    if (b_rocket(D->type)) {
+        r.params[0] = pos[0] + 100.0f;      /* the target: the showcase's, 100 along +x */
+        r.params[1] = pos[1];
+        r.params[2] = pos[2];
+    }
+    r.flags = D->flags;
+    memcpy(r.raw_ang, D->raw, sizeof r.raw_ang);
+    if (SA1_FAILED(sa1_set_add(ctx, &r, &id))) {
+        printf("  sa1_set_add %s: %s\n", D->name, sa1_last_error(ctx));
+        return 0;
+    }
+    return id;
+}
+
+/* the bounds of a render's triangles (lo x y z, hi x y z; zeros without one) and their count: the copy's models, without
+   its sprites (O FeBJG's dust) */
+static uint32_t tri_bounds(const sa1_render *r, float b[6])
+{
+    uint32_t i, t, v, a, n = 0;
+    int any = 0;
+    memset(b, 0, 6u * sizeof(float));
+    for (i = 0; r != NULL && i < r->num_draws; i++) {
+        const sa1_draw *d = &r->draws[i];
+        if (d->prim != SA1_PRIM_TRIANGLES) {
+            continue;
+        }
+        for (t = d->first; t < d->first + d->count && t < r->num_triangles; t++) {
+            for (v = 0; v < 3u; v++) {
+                const float *p = &r->positions[9u * t + 3u * v];
+                for (a = 0; a < 3u; a++) {
+                    if (!any || p[a] < b[a]) {
+                        b[a] = p[a];
+                    }
+                    if (!any || p[a] > b[3u + a]) {
+                        b[3u + a] = p[a];
+                    }
+                }
+                any = 1;
+            }
+            n++;
+        }
+    }
+    return n;
+}
+
+static void t_btypes(void)
+{
+    sa1_context *ctx = g_ctx;
+    static const uint32_t at[4] = { 1, 3, 23, 30 };
+    const float rec_pos[3] = { 60.0f, 20.0f, 0.0f }, zero[3] = { 0, 0, 0 };
+    uint32_t ki, di, p, j, ty, ok_types = 1, nodraw_late = 0, nodraw_first = 0, compared_all = 0;
+    printf("btypes (plan 3.6): 100-B's pictures - every kind, a copy against the same record in a character world (pairs 1, "
+           "3, 23, 30 after SPAWNED); the switch and the line rings have none\n");
+    for (ty = SA1_OBJTYPE_O_SAVE_POINT; ty <= SA1_OBJTYPE_ROCKET_VS; ty++) {
+        sa1_preview_type pt;
+        int want = ty != SA1_OBJTYPE_O_SWITCH && ty != SA1_OBJTYPE_O_LINE_RING && ty != SA1_OBJTYPE_O_LINE_RING_V;
+        memset(&pt, 0, sizeof pt);
+        pt.struct_size = sizeof pt;
+        ok_types &= sa1_preview_type_get(ctx, ty, &pt) == SA1_OK && pt.available == (uint32_t)want &&
+                    (!want || pt.rotation == SA1_PREVIEW_ROT_OUTER);
+    }
+    {
+        static const bpdesc line = { "O LINE RING", SA1_OBJTYPE_O_LINE_RING, { 100, 0, 0 }, SA1_SET_REC_RAW_X, { 3, 0, 0 } };
+        static const bpdesc sw = { "O SWITCH", SA1_OBJTYPE_O_SWITCH, { 0, 3, 60 }, 0, { 0, 0, 0 } };
+        uint32_t id = 0;
+        sa1_status sv = padd_b(ctx, SA1_CHAR_SONIC, &line, &id), ss = padd_b(ctx, SA1_CHAR_SONIC, &sw, &id);
+        CHECK(ok_types && sv == SA1_ERR_UNSUPPORTED && ss == SA1_ERR_UNSUPPORTED, "sa1_preview_type_get: 14, 18-24 available, "
+              "ROT_OUTER; the switch 15 and the line rings 16, 17 not (no picture: a switch copy %s, a line ring copy %s)",
+              sa1_status_string(ss), sa1_status_string(sv));
+    }
+    floor_of(ctx, 10.0f);
+    for (ki = 0; ki < 6; ki++) {
+        int32_t kind = k_kinds[ki];
+        sa1_character_id id = mk(ctx, kind, 0.0f, 1.0f, 0.0f);
+        uint32_t cp, bad = 0, compared = 0;
+        tris a, b;
+        memset(&a, 0, sizeof a);
+        memset(&b, 0, sizeof b);
+        if (!id) {
+            CHECK(0, "%s: no character world", k_kname[kind]);
+            continue;
+        }
+        sa1_preview_clear(ctx);
+        for (p = 0; p < 4; p++) {
+            tick(ctx, id);
+        }
+        for (di = 0; di < BP_N; di++) {
+            const bpdesc *D = &k_bdesc[di];
+            uint32_t rid = rec_add_b(ctx, D, rec_pos), ok = 1;
+            sa1_status st;
+            char why[160] = "";
+            cp = 0;
+            st = padd_b(ctx, kind, D, &cp);
+            if (!rid || st != SA1_OK) {
+                CHECK(0, "%s %s: record %u, copy %s (%s)", k_kname[kind], D->name, rid, sa1_status_string(st),
+                      sa1_last_error(ctx));
+                if (rid) {
+                    sa1_set_remove(ctx, rid);
+                }
+                continue;
+            }
+            for (p = 1, j = 0; p <= 30; p++) {
+                const sa1_render *rr = NULL, *rc = NULL;
+                double worst = 0.0;
+                tick(ctx, id);
+                ptick(ctx);
+                if (p != at[j]) {
+                    continue;
+                }
+                j++;
+                sa1_character_render(ctx, id, 1.0f, &rr);
+                sa1_preview_render(ctx, cp, 1.0f, &rc);
+                tris_of(rr, rec_pos, D->type == SA1_OBJTYPE_O_IRONB ? 2 : 1, &a);
+                tris_of(rc, zero, 0, &b);
+                compared++;
+                if (b.nt == 0) {
+                    nodraw_first += p == 1u;
+                    nodraw_late += p != 1u;
+                }
+                if (!tris_same(&a, &b, 0.01, &worst, why, sizeof why)) {
+                    if (ok) {
+                        printf("        %s %s pair %u: record / copy: %s\n", k_kname[kind], D->name, p, why);
+                    }
+                    ok = 0;
+                }
+                if (g_verbose && j == 4) {
+                    printf("        %s %-14s draws %u triangles %u, worst %.6f\n", k_kname[kind], D->name, b.nd, b.nt, worst);
+                }
+            }
+            bad += !ok;
+            sa1_set_remove(ctx, rid);
+            sa1_preview_remove(ctx, cp);
+            for (p = 0; p < 3; p++) {
+                tick(ctx, id);
+                ptick(ctx);
+            }
+        }
+        tris_free(&a);
+        tris_free(&b);
+        compared_all += compared;
+        CHECK(bad == 0 && compared == 4u * BP_N, "%s: %u descriptions x 4 pairs equal the SET path (draws, triangles, "
+              "positions within 0.01)", k_kname[kind], (unsigned)BP_N);
+        sa1_character_destroy(ctx, id);
+    }
+    CHECK(nodraw_late == 0, "every copy drew at pairs 3, 23 and 30 (%u of %u compared pairs without a triangle, %u of them "
+          "first pairs)", (unsigned)(nodraw_late + nodraw_first), (unsigned)compared_all, (unsigned)nodraw_first);
+    sa1_preview_clear(ctx);
+}
+
+static void t_bshow(void)
+{
+    sa1_context *ctx = g_ctx;
+    const float zero3[3] = { 0, 0, 0 };
+    uint32_t ki, k, q, i, good_settle = 0, good_rec = 0, iron_ok = 0, iron_n = 0, faults0 = (uint32_t)g_preview_faults;
+    printf("bshow (plan 3.6's trap, settle, records): every B picture at once in each kind's showcase for 300 pairs; each "
+           "type alone in Sonic's: the first pair it draws whole and its records per pair\n");
+    sa1_preview_clear(ctx);
+    for (ki = 0; ki < 6; ki++) {
+        int32_t kind = k_kinds[ki];
+        uint32_t ids[BP_N], made = 0, drawn = 0;
+        sa1pv_test_info inf;
+        for (k = 0; k < BP_N; k++) {
+            ids[k] = 0;
+            made += padd_b(ctx, kind, &k_bdesc[k], &ids[k]) == SA1_OK;
+        }
+        for (q = 0; q < 300u; q++) {
+            ptick(ctx);
+        }
+        for (k = 0; k < BP_N; k++) {
+            const sa1_render *rc = NULL;
+            tris b;
+            memset(&b, 0, sizeof b);
+            if (ids[k] && sa1_preview_render(ctx, ids[k], 1.0f, &rc) == SA1_OK) {
+                tris_of(rc, zero3, 0, &b);
+                drawn += b.nt > 0;
+            }
+            tris_free(&b);
+        }
+        memset(&inf, 0, sizeof inf);
+        sa1pv_test_showcase(ctx, kind, &inf, NULL);
+        CHECK(made == BP_N && drawn == BP_N && !inf.dead && inf.pairs >= 300u, "%s: %u of %u copies made, %u drawing after 300 "
+              "pairs, showcase %s (heap largest %u, records %u of %u)", k_kname[kind], (unsigned)made, (unsigned)BP_N,
+              (unsigned)drawn, inf.dead ? "FAULTED" : "alive", (unsigned)inf.heap_largest, (unsigned)inf.cap_records,
+              (unsigned)inf.cap_capacity);
+        for (k = 0; k < BP_N; k++) {
+            if (ids[k]) {
+                sa1_preview_remove(ctx, ids[k]);
+            }
+        }
+        for (q = 0; q < 3u; q++) {
+            ptick(ctx);
+        }
+    }
+    CHECK((uint32_t)g_preview_faults == faults0, "no preview tick fault (%u)", (unsigned)((uint32_t)g_preview_faults - faults0));
+    sa1_preview_clear(ctx);
+    /* each type alone: its triangles' bounds per pair over 150 pairs, its capture records per pair */
+    for (k = 0; k < BS_N; k++) {
+        const bpdesc *D = &k_bstill[k].d;
+        uint32_t per = k_bstill[k].period;
+        static float tb[151][6];
+        static uint32_t tn[151];
+        sa1_preview_type pt;
+        sa1pv_test_info inf;
+        uint32_t id = 0, first = 0, maxrec = 0, est = 0;
+        sa1_status st = padd_b(ctx, SA1_CHAR_SONIC, D, &id);
+        memset(&inf, 0, sizeof inf);
+        sa1pv_test_showcase(ctx, SA1_CHAR_SONIC, &inf, NULL);
+        est = inf.records_est;
+        memset(tn, 0, sizeof tn);
+        for (q = 1; q <= 150u; q++) {
+            const sa1_render *rc = NULL;
+            ptick(ctx);
+            sa1_preview_render(ctx, id, 1.0f, &rc);
+            tn[q] = tri_bounds(rc, tb[q]);
+            memset(&inf, 0, sizeof inf);
+            sa1pv_test_showcase(ctx, SA1_CHAR_SONIC, &inf, NULL);
+            maxrec = inf.cap_records > maxrec ? inf.cap_records : maxrec;
+            if (g_verbose && (q <= 24u || q % 10u == 0u)) {
+                printf("        %-14s pair %3u: %4u triangles, %.2f %.2f %.2f  %.2f %.2f %.2f, records %u\n", D->name,
+                       (unsigned)q, (unsigned)tn[q], (double)tb[q][0], (double)tb[q][1], (double)tb[q][2],
+                       (double)tb[q][3], (double)tb[q][4], (double)tb[q][5], (unsigned)inf.cap_records);
+            }
+        }
+        /* drawn whole from pair `first`: from there each pair draws the triangles of the last pair (a cycle: of the pair one
+           cycle later) */
+        for (q = per ? 150u - per : 150u; q >= 1u; q--) {
+            uint32_t r2 = per ? q + per : 150u;
+            int same = tn[q] != 0 && tn[q] == tn[r2];
+            for (i = 0; i < 6; i++) {
+                same &= fabsf(tb[q][i] - tb[r2][i]) < 1e-4f;
+            }
+            if (!same) {
+                break;
+            }
+            first = q;
+        }
+        memset(&pt, 0, sizeof pt);
+        pt.struct_size = sizeof pt;
+        sa1_preview_type_get(ctx, D->type, &pt);
+        good_settle += st == SA1_OK && first >= 1 && 2u * first >= pt.settle_steps &&
+                       (first == 1 || 2u * (first - 1u) < pt.settle_steps);
+        good_rec += st == SA1_OK && maxrec <= est;
+        if (D->type == SA1_OBJTYPE_O_IRONB) {
+            /* no blob shadow in its picture, which lies within SA1PV_REACH of its slot (the game draws the shadow at the
+               ground found below each ball: -1,000,000 without one) */
+            const sa1_render *rc = NULL;
+            sa1_preview_info pi;
+            uint32_t shadows = 0;
+            memset(&pi, 0, sizeof pi);
+            pi.struct_size = sizeof pi;
+            sa1_preview_info_get(ctx, id, &pi);
+            sa1_preview_render(ctx, id, 1.0f, &rc);
+            for (i = 0; rc != NULL && i < rc->num_draws; i++) {
+                shadows += (rc->draws[i].flags & SA1_DRAW_SHADOW) != 0;
+            }
+            iron_ok += st == SA1_OK && shadows == 0 && pi.draws > 0 && fabsf(pi.bounds[1]) <= SA1PV_REACH &&
+                       fabsf(pi.bounds[4]) <= SA1PV_REACH;
+            iron_n++;
+        }
+        printf("        %-14s %s: drawn whole from pair %u%s (settle_steps %u); records a pair at most %u (the table's "
+               "bound %u); triangles %u, size %.1f x %.1f x %.1f\n", D->name, sa1_status_string(st), (unsigned)first,
+               per ? " (its own cycle from there)" : "", (unsigned)pt.settle_steps, (unsigned)maxrec, (unsigned)est,
+               (unsigned)tn[150], (double)(tb[150][3] - tb[150][0]), (double)(tb[150][4] - tb[150][1]),
+               (double)(tb[150][5] - tb[150][2]));
+        sa1_preview_remove(ctx, id);
+        for (q = 0; q < 3u; q++) {
+            ptick(ctx);
+        }
+    }
+    CHECK(good_settle == BS_N, "settle_steps of 100-B's pictures agree with the first pair each draws whole (%u of %u)",
+          (unsigned)good_settle, (unsigned)BS_N);
+    CHECK(good_rec == BS_N, "every type's records per pair within its bound (%u of %u: the showcase's capture never fills)",
+          (unsigned)good_rec, (unsigned)BS_N);
+    CHECK(iron_n == 2u && iron_ok == iron_n, "the iron balls' pictures: no blob shadow, within %g of the slot (%u of %u)",
+          (double)SA1PV_REACH, (unsigned)iron_ok, (unsigned)iron_n);
+    /* O FeBJG's "ground move" (raw z 1): made with raw z 0 in a showcase, so the same triangles as without it */
+    {
+        static const bpdesc g0 = { "O FeBJG", SA1_OBJTYPE_O_FEBJG, { 40, 2, 0 }, 0, { 0, 0, 0 } };
+        static const bpdesc g1 = { "O FeBJG ground move", SA1_OBJTYPE_O_FEBJG, { 40, 2, 0 }, SA1_SET_REC_RAW_Z, { 0, 0, 1 } };
+        uint32_t i0 = 0, i1 = 0, n0 = 0, n1 = 0, same_all = 1, looked = 0;
+        float b0[6], b1[6];
+        sa1_status s0 = padd_b(ctx, SA1_CHAR_SONIC, &g0, &i0), s1 = padd_b(ctx, SA1_CHAR_SONIC, &g1, &i1);
+        for (q = 1; q <= 300u; q++) {
+            const sa1_render *rc = NULL;
+            ptick(ctx);
+            if (q % 10u != 0u) {
+                continue;
+            }
+            sa1_preview_render(ctx, i0, 1.0f, &rc);
+            n0 = tri_bounds(rc, b0);
+            rc = NULL;
+            sa1_preview_render(ctx, i1, 1.0f, &rc);
+            n1 = tri_bounds(rc, b1);
+            looked++;
+            same_all &= n0 != 0 && n0 == n1;
+            for (i = 0; i < 6; i++) {
+                same_all &= fabsf(b0[i] - b1[i]) < 1e-4f;
+            }
+        }
+        CHECK(s0 == SA1_OK && s1 == SA1_OK && same_all && looked == 30u, "O FeBJG with \"ground move\" (raw z 1) draws as "
+              "without it for 300 pairs (%u triangles at the end; a showcase has no ground to follow: made with raw z 0)",
+              (unsigned)n1);
+        sa1_preview_remove(ctx, i0);
+        sa1_preview_remove(ctx, i1);
+        for (q = 0; q < 3u; q++) {
+            ptick(ctx);
+        }
+    }
+    sa1_preview_clear(ctx);
+}
+
+/* rule 8 in a showcase (sa1_preview_add): iron balls at arm 50, two balls each (24,288 bytes by set 11.1; a copy takes its
+   links' heap at its third step), added in two waves a pair apart until refused, then 20 pairs: no fault, every copy
+   drawing */
+static void t_bheap(void)
+{
+    sa1_context *ctx = g_ctx;
+    static const bpdesc ib = { "O IRONB 50 x 2", SA1_OBJTYPE_O_IRONB, { 50, 0, 0 }, 0, { 0, 0, 0 } };
+    uint32_t ids[64], n = 0, n1, q, k, drawn = 0, faults0 = (uint32_t)g_preview_faults;
+    char why1[200] = "", why2[200] = "";
+    sa1pv_test_info inf;
+    printf("bheap (rule 8 in a showcase): iron balls at arm 50, two balls each, added in two waves a pair apart until "
+           "refused, then 20 pairs\n");
+    sa1_preview_clear(ctx);
+    while (n < 64u) {
+        sa1_status st = padd_b(ctx, SA1_CHAR_SONIC, &ib, &ids[n]);
+        if (st != SA1_OK) {
+            snprintf(why1, sizeof why1, "%s: %s", sa1_status_string(st), sa1_last_error(ctx));
+            break;
+        }
+        n++;
+    }
+    n1 = n;
+    ptick(ctx);
+    while (n < 64u) {
+        sa1_status st = padd_b(ctx, SA1_CHAR_SONIC, &ib, &ids[n]);
+        if (st != SA1_OK) {
+            snprintf(why2, sizeof why2, "%s: %s", sa1_status_string(st), sa1_last_error(ctx));
+            break;
+        }
+        n++;
+    }
+    for (q = 0; q < 20u; q++) {
+        ptick(ctx);
+    }
+    for (k = 0; k < n; k++) {
+        sa1_preview_info pi;
+        memset(&pi, 0, sizeof pi);
+        pi.struct_size = sizeof pi;
+        drawn += sa1_preview_info_get(ctx, ids[k], &pi) == SA1_OK && pi.triangles > 0;
+    }
+    memset(&inf, 0, sizeof inf);
+    sa1pv_test_showcase(ctx, SA1_CHAR_SONIC, &inf, NULL);
+    CHECK(n1 > 0 && n < 64u && drawn == n && !inf.dead && (uint32_t)g_preview_faults == faults0, "%u copies in the first "
+          "wave (then %s), %u in all after a pair (then %s); after 20 pairs %u drawing, showcase %s (heap largest %u, "
+          "records %u of %u)", (unsigned)n1, why1, (unsigned)n, why2, (unsigned)drawn, inf.dead ? "FAULTED" : "alive",
+          (unsigned)inf.heap_largest, (unsigned)inf.cap_records, (unsigned)inf.cap_capacity);
+    sa1_preview_clear(ctx);
+    for (q = 0; q < 3u; q++) {
+        ptick(ctx);
+    }
+}
+
 typedef struct test_case {
     const char *name;
     void (*fn)(void);
@@ -1749,6 +2405,10 @@ static const test_case k_tests[] = {
     { "isolation", t_isolation }, { "lifetime", t_lifetime },       { "arguments", t_arguments },
     { "interp", t_interp },       { "settle", t_settle },           { "determinism", t_determinism },
     { "cost", t_cost },
+    /* 1.0.0-beta2 (b2-o-lib): 100-A's pictures */
+    { "atypes", t_atypes },       { "awords", t_awords },
+    /* 1.0.0-beta2 (b2-o-lib step 3): 100-B's pictures */
+    { "btypes", t_btypes },       { "bshow", t_bshow },         { "bheap", t_bheap },
 };
 
 static int selected(const char *only, const char *name)

@@ -87,11 +87,34 @@
  *               game's tan / view_tan and the four SET execs; 8C038D00 then widens its two sideways tests while one of
  *               them runs (src/rt/rt_draw.c section 6)
  *   live        sa1w_set_world_live: the records whose task lives after the last pair (sa1_set_live, review R.6)
+ *
+ * 1.0.0-beta2 (SA1_API_SET_CATALOGUE; sadc docs/research/gsa1_100_set.md 11.1-11.2 with RS.1-RS.3, RS.11, 10.4; gsa1_100_plan.md
+ * 3.2, 3.3 with R100.2): the catalogue's 28 rows in the generated list (the rows a world never makes stay inert: the spawner
+ * reads only the entry a slot's usID names), and in the window and the steps:
+ *   words       st_write_slot: a raw axis of the type is the record's word (0 without its flag), never st_angles; a
+ *               SA1_SCL_POINT type's scl is its host point through st_point, like the position
+ *   budgets     three: ring tasks, boxes (the switch is on CCL list 2), OTHER (CCL list 4); SA1_SET_BUDGET_NONE first, at no
+ *               cost; and the moving-land pool: the selected records' land stays at most SA1_SET_LAND_MAX (a record over it
+ *               is refused as by a full budget, SA1_CAPACITY_SET_WINDOW)
+ *   panels      10.4 [RS.3]: no present O JPanel record with the game's number 0 that this world's kind runs: no panel record
+ *               gets a slot; with one: every panel record of the world's kind enters in the same pass, whatever its distance
+ *               (the list entry's attribute 2, never the context's range: st_list_range leaves a SA1_SET_RANGE_FIXED entry
+ *               alone), or none of them when the budget or the land cannot hold them all
+ *   followers   a type with mirror 0 never enters a follower world (w->slot != 0)
+ *   heap        st_hold [RS.1]: the slots that could spawn are taken budget NONE first, then nearest first (the panels as one);
+ *               each is let through while the largest free block less what this step let through, and less the heap of
+ *               the units let through in the last ST_HEAP_OWED steps whose task lives (a new task takes its heap over
+ *               several steps: an iron ball's balls take their CCL at its second exec, their links at its third; MEASURED
+ *               set_test "bheavy": without it 19 iron balls at arm 50 went live where 15 fit, and CCL_Init faulted), stays
+ *               at SA1_SET_HEAP_HEADROOM or more, the others are held as before
+ *   used        the condition's 0x0004 for every type whose states have SA1_SET_STATE_BROKEN (the box; the checkpoint)
+ * A world with no records reaches none of it (st_pre / st_post return first), so the reference worlds are unchanged.
  */
 #include "sa1_world.h"
 #include "sa1_world_lookup.h"
 #include "sa1_internal.h"
 #include "sa1_api_world.h"
+#include "sa1_sethost.h"        /* 1.0.0-beta2: the SET host state's call places (lane b2-o-host's seam) */
 #include "pc/sh4_fpmodel.h"
 
 #include <stddef.h>
@@ -130,6 +153,7 @@
 #define ST_ITEMENTRY        0x14u
 #define ST_SETENTRY         0x20u
 #define ST_HEADROOM         32768u          /* bytes in one free heap block before a spawn (review: rings R.4 item 4) */
+#define ST_HEAP_OWED        4u              /* 1.0.0-beta2: guard steps a unit let through counts its heap while its task lives */
 #define ST_MAX_CHILDREN     32u
 
 /* slot phases */
@@ -144,7 +168,10 @@ typedef struct st_latch {
 
 typedef struct st_slot {
     uint32_t id, idx, type;                 /* the record (id 0: the slot is free) */
-    uint32_t cost, box;                     /* the record's budget units and budget (1: boxes) when its slot was written */
+    uint32_t cost, budget;                  /* the record's units and budget (SA1_SET_BUDGET_*) when its slot was written */
+    uint32_t land, heap;                    /* 1.0.0-beta2: its land pool entries and heap bytes (sa1set_heap) */
+    uint32_t owed;                          /* 1.0.0-beta2: guard steps left that count that heap as not yet taken */
+    float d2;                               /* 1.0.0-beta2: its squared distance at the last window (the heap rule's order) */
     uint64_t user;                          /* the record's host tag (events after its removal keep it) */
     uint32_t phase;
     uint32_t desc_ver, state_ver;           /* the registry versions the slot has taken */
@@ -179,6 +206,9 @@ typedef struct st_state {
     uint32_t pairs;                         /* pair starts */
     uint32_t hiwater;                       /* slots [0, hiwater) may be in use: B_8C79A3DC */
     uint32_t window_records, ring_units, box_units;
+    uint32_t other_units, land_units;       /* 1.0.0-beta2: the third budget and the land pool of the last window */
+    uint32_t refused_land, panels_off;      /* 1.0.0-beta2: records left out by the land pool; panel records left out for
+                                               want of a panel 0 (set 10.4), counted at each window */
     uint32_t cap_window, cap_heap;          /* a CAPACITY episode is running */
     uint32_t refused_window, refused_heap, deferred;
     uint32_t heap_largest;
@@ -356,6 +386,9 @@ static void st_list_range(st_state *S, float range)
     for (t = 0; t < SA1SET_NTYPES; t++) {
         const sa1set_type *ty = sa1set_type_of(t + 1u);
         uint8_t *e = S->items[t];
+        if (ty->range_kind == SA1_SET_RANGE_FIXED) {
+            continue;                       /* 1.0.0-beta2: O JPanel's attribute 2 (always: R100.2), O EME P's own */
+        }
         st_put16(e + 2, on ? (uint32_t)ty->attr | 1u : (uint32_t)ty->attr);
         st_putf(e + 4, f);
     }
@@ -494,8 +527,22 @@ static int st_protected(const sa1g_world *w, uint32_t type, uint32_t tp)
         return m == 3u;
     case SA1_OBJTYPE_ITEMBOX_AIR:
         return m >= 2u && m <= 4u;
-    default:
+    case SA1_OBJTYPE_O_LINE_RING:
+    case SA1_OBJTYPE_O_LINE_RING_V:
+        /* 1.0.0-beta2 (plan 3.3: "ring sparkle, as RING"): the line's rings are its children (CreateChildTask(2,
+           objexec_RING, tp), staged code_8C061C40.c:114, code_8C062020.c:108 / 150), as a ring group's */
+        n = st_children(w, tp, c, ST_MAX_CHILDREN);
+        for (i = 0; i < n; i++) {
+            uint32_t cm = st_mode(w, c[i]);
+            if (cm == 2u || cm == 3u) {
+                return 1;
+            }
+        }
         return 0;
+    default:
+        /* 1.0.0-beta2: the SET host state's rule (b2-o-host, src/world/sa1_world_sethost.c): a rocket while its flying
+           part carries a player (plan 3.3: "never free while carrying the character"); 0 for every other type */
+        return sa1wsh_protected(w, type, tp);
     }
 }
 
@@ -652,9 +699,20 @@ static void st_write_slot(sa1g_world *w, st_state *S, uint32_t k, const sa1set_e
     uint8_t *se = S->sets[k];
     float pos[3];
     int32_t ang[3];
-    uint32_t c = st_cond(k), cond, bits;
+    uint32_t c = st_cond(k), cond, bits, i;
+    float scl[3];
     st_point(&w->set_ctx->coords, e->rec.position, pos);
     st_angles(&w->set_ctx->coords, e->rec.rotation, t->rotation_order, ang);
+    for (i = 0; i < 3; i++) {
+        if (t->raw_axes & (1u << i)) {
+            ang[i] = (int32_t)e->rec.raw_ang[i];    /* 1.0.0-beta2 (set 11.2 rule 2): the word, 0 without its flag */
+        }
+    }
+    if (t->scl_kind == SA1_SCL_POINT) {
+        st_point(&w->set_ctx->coords, e->rec.params, scl);  /* set 11.2 rule 3: a host point, like the position */
+    } else {
+        memcpy(scl, e->rec.params, sizeof scl);
+    }
     memset(se, 0, ST_SETENTRY);
     st_put16(se + 0, e->rec.type - 1u);     /* usID: the type's index in the generated list */
     st_put16(se + 2, (uint32_t)ang[0]);
@@ -663,11 +721,11 @@ static void st_write_slot(sa1g_world *w, st_state *S, uint32_t k, const sa1set_e
     st_putf(se + 8, pos[0]);
     st_putf(se + 12, pos[1]);
     st_putf(se + 16, pos[2]);
-    st_putf(se + 20, e->rec.params[0]);
-    st_putf(se + 24, e->rec.params[1]);
-    st_putf(se + 28, e->rec.params[2]);
+    st_putf(se + 20, scl[0]);
+    st_putf(se + 24, scl[1]);
+    st_putf(se + 28, scl[2]);
     cond = ((e->state & SA1_SET_STATE_PRESENT) ? 0x8000u : 0u) |
-           ((e->state & SA1_SET_STATE_BROKEN) && e->rec.type == SA1_OBJTYPE_ITEMBOX ? 0x0004u : 0u);
+           ((e->state & SA1_SET_STATE_BROKEN) && (t->states & SA1_SET_STATE_BROKEN) ? 0x0004u : 0u);
     bits = e->rec.type == SA1_OBJTYPE_O_GRING ? (e->user_bits & 0xFFu) : 0u;
     st_wr32(w, c + 0u, (bits << 8) | (cond << 16));     /* scCount 0, scUserFlag, ssCondition */
     st_wr32(w, c + 4u, 0u);                             /* pTask */
@@ -676,7 +734,9 @@ static void st_write_slot(sa1g_world *w, st_state *S, uint32_t k, const sa1set_e
     sl->type = e->rec.type;
     sl->user = e->rec.user;
     sl->cost = sa1set_cost(&e->rec);
-    sl->box = t->budget == SA1_SET_BUDGET_BOX;
+    sl->budget = t->budget;
+    sl->land = t->land;
+    sl->heap = sa1set_heap(&e->rec);
     sl->desc_ver = e->desc_version;
     sl->state_ver = e->state_version;
     sl->want = 0;
@@ -897,21 +957,39 @@ static void st_sort(st_state *S, uint32_t n)
     }
 }
 
+/* 1.0.0-beta2 (set 10.4): the game's number of a jump panel record (8C05EC40, READ sadc build/staging/100/A/code_8C05E69E.c
+ * :309-317: scl.x 10 or more or below 0 is 0, then truncated by 8C63A994): 0 for a record the game reads as panel 0 */
+static int st_panel_zero(const sa1set_entry *e)
+{
+    float x = e->rec.params[0];
+    return !(x >= 1.0f && x < 10.0f);
+}
+
+/* 1.0.0-beta2: the records' window units per budget (SA1_SET_BUDGET_*; index 0 unused) */
+#define ST_BUDGETS 5u
+
 static void st_window(sa1g_world *w, st_state *S, const sa1set_registry *R)
 {
     const sa1_coords *co = &w->set_ctx->coords;
     uint32_t kbit = w->kind >= 0 && w->kind < 32 ? 1u << (uint32_t)w->kind : 0u;
-    uint32_t n = 0, i, k, ring_used = 0, box_used = 0, refused = 0, selected = 0, held_ring = 0, held_box = 0, pass;
+    uint32_t n = 0, i, k, refused = 0, selected = 0, pass, b;
+    uint32_t used[ST_BUDGETS], held[ST_BUDGETS], max[ST_BUDGETS], land_used = 0, land_held = 0, land_max, nchain = 0;
     uint32_t sel_mark;
-    uint32_t ring_max = R != NULL ? R->ring_window : 64u, box_max = R != NULL ? R->box_window : 32u;
     uint32_t hold = R != NULL && R->tier_hold >= 0 ? (uint32_t)R->tier_hold : SA1_SET_TIER_HOLD;
     float margin = R != NULL ? R->margin : 100.0f, p[3], range = st_range(R), fwd[3] = { 0.0f, 0.0f, 0.0f };
     float p1[3];
-    int have_p1 = 0;
+    int have_p1 = 0, follower = w->slot != 0, panel0 = 0;
+    max[0] = 0u;
+    max[SA1_SET_BUDGET_RING] = R != NULL ? R->ring_window : 64u;
+    max[SA1_SET_BUDGET_BOX] = R != NULL ? R->box_window : 32u;
+    max[SA1_SET_BUDGET_OTHER] = R != NULL && R->other_window != 0 ? R->other_window : 64u;
+    max[SA1_SET_BUDGET_NONE] = 0xFFFFFFFFu;
+    land_max = R != NULL && R->land_max != 0 ? R->land_max : SA1_SET_LAND_MAX;
+    memset(held, 0, sizeof held);
     if (!st_player_pos(w, p)) {
         return;                             /* no player 0: the window waits */
     }
-    if (w->slot != 0) {
+    if (follower) {
         /* round 0.9.8: a follower world: what the game's own spawner can make: 8C091148 also takes player 1's position within 40
            units (code_8C090FA0.c:245-271; v1_arch.md review G6) */
         have_p1 = st_char_pos(w, p1);
@@ -925,24 +1003,40 @@ static void st_window(sa1g_world *w, st_state *S, const sa1set_registry *R)
         fwd[0] = -sn;
         fwd[2] = -cs;
     }
+    /* 1.0.0-beta2 (set 10.4 [RS.3]): a present panel 0 that this world's kind runs (none: no panel record enters) */
+    panel0 = R != NULL && R->test_no_panel_rule;    /* tests: set_test "panels"' negative control */
+    for (i = 0; R != NULL && i < R->hiwater && !follower && !panel0; i++) {
+        const sa1set_entry *e = &R->ent[i];
+        if (e->id != 0 && e->rec.type == SA1_OBJTYPE_O_JPANEL && (e->rec.kinds == 0 || (e->rec.kinds & kbit)) &&
+            (e->state & SA1_SET_STATE_PRESENT) && !sa1set_test_off(R, e->rec.type) && st_panel_zero(e)) {
+            panel0 = 1;
+            break;
+        }
+    }
     for (i = 0; R != NULL && i < R->hiwater; i++) {
         const sa1set_entry *e = &R->ent[i];
         const sa1set_type *t;
         float q[3], d[3], d2, r;
-        if (e->id == 0 || (e->rec.kinds != 0 && !(e->rec.kinds & kbit)) || (R->unavailable & (1u << e->rec.type))) {
+        int chain;
+        if (e->id == 0 || (e->rec.kinds != 0 && !(e->rec.kinds & kbit)) || sa1set_test_off(R, e->rec.type)) {
             continue;
         }
         t = sa1set_type_of(e->rec.type);
-        if (t == NULL) {
-            continue;
+        if (t == NULL || (follower && !t->mirror)) {
+            continue;                       /* 1.0.0-beta2: a type that does not run in follower worlds (plan 3.3) */
+        }
+        chain = e->rec.type == SA1_OBJTYPE_O_JPANEL;
+        if (chain && !panel0) {
+            S->panels_off++;
+            continue;                       /* set 10.4: no panel 0, no panel tasks */
         }
         st_point(co, e->rec.position, q);
         d[0] = q[0] - p[0];
         d[1] = q[1] - p[1];
         d[2] = q[2] - p[2];
         d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-        r = (range > 0.0f ? range : t->range) + margin;
-        if (!(d2 <= r * r)) {
+        r = (range > 0.0f && t->range_kind == SA1_SET_RANGE_SET ? range : t->range) + margin;
+        if (!chain && !(d2 <= r * r)) {
             float e1, e2, e3;
             if (!have_p1) {
                 continue;                   /* the reach: the record's place, where the spawner tests it */
@@ -975,6 +1069,7 @@ static void st_window(sa1g_world *w, st_state *S, const sa1set_registry *R)
                 S->cand[n].tier = st_tier(S, i, e->id, f > 0.0f ? 1u : 2u, hold);
             }
         }
+        nchain += chain ? 1u : 0u;
         n++;
     }
     st_sort(S, n);
@@ -984,41 +1079,69 @@ static void st_window(sa1g_world *w, st_state *S, const sa1set_registry *R)
     for (k = 0; k < S->hiwater; k++) {
         const st_slot *sl = &S->slot[k];
         if (sl->phase == ST_LEAVING && st_task(w, k, NULL) != 0) {
-            if (sl->box) {
-                held_box += sl->cost;
-            } else {
-                held_ring += sl->cost;
-            }
+            held[sl->budget < ST_BUDGETS ? sl->budget : 0u] += sl->cost;
+            land_held += sl->land;
         }
     }
     for (pass = 0; pass < 4u; pass++) {
-        uint32_t more_ring = 0, more_box = 0;
-        ring_used = held_ring;
-        box_used = held_box;
+        uint32_t more[ST_BUDGETS], more_land = 0, any = 0, mark = S->pairs + pass * 0x40000000u;
+        memset(more, 0, sizeof more);
+        memcpy(used, held, sizeof used);
+        land_used = land_held;
         selected = 0;
         refused = 0;
-        for (i = 0; i < n; i++) {
-            const sa1set_entry *e = &R->ent[S->cand[i].idx];
-            uint32_t cost = sa1set_cost(&e->rec);
-            int box = sa1set_type_of(e->rec.type)->budget == SA1_SET_BUDGET_BOX;
-            if (box ? box_used + cost <= box_max : ring_used + cost <= ring_max) {
-                if (box) {
-                    box_used += cost;
-                } else {
-                    ring_used += cost;
+        if (nchain != 0) {
+            /* set 10.4: the chain enters whole or not at all (the panels' list entries spawn them at any distance) */
+            uint32_t c = 0, l = 0, ok;
+            for (i = 0; i < n; i++) {
+                const sa1set_entry *e = &R->ent[S->cand[i].idx];
+                if (e->rec.type == SA1_OBJTYPE_O_JPANEL) {
+                    c += sa1set_cost(&e->rec);
+                    l += sa1set_type_of(e->rec.type)->land;
                 }
-                S->sel[S->cand[i].idx] = S->pairs + pass * 0x40000000u;
-                selected++;
-            } else {
-                S->sel[S->cand[i].idx] = 0;
-                refused++;
+            }
+            ok = used[SA1_SET_BUDGET_OTHER] + c <= max[SA1_SET_BUDGET_OTHER] && land_used + l <= land_max;
+            if (ok) {
+                used[SA1_SET_BUDGET_OTHER] += c;
+                land_used += l;
+            }
+            for (i = 0; i < n; i++) {
+                if (R->ent[S->cand[i].idx].rec.type == SA1_OBJTYPE_O_JPANEL) {
+                    S->sel[S->cand[i].idx] = ok ? mark : 0u;
+                    selected += ok ? 1u : 0u;
+                    refused += ok ? 0u : 1u;
+                }
+            }
+        }
+        for (b = 0; b < 2u; b++) {
+            /* budget NONE first (a chosen emerald piece before a level's own objects: set 11.2 rule 8), then the rest */
+            for (i = 0; i < n; i++) {
+                const sa1set_entry *e = &R->ent[S->cand[i].idx];
+                const sa1set_type *t = sa1set_type_of(e->rec.type);
+                uint32_t cost, bud;
+                if (e->rec.type == SA1_OBJTYPE_O_JPANEL || (b == 0) != (t->budget == SA1_SET_BUDGET_NONE)) {
+                    continue;
+                }
+                cost = sa1set_cost(&e->rec);
+                bud = t->budget < ST_BUDGETS ? t->budget : 0u;
+                if (used[bud] + cost <= max[bud] && land_used + t->land <= land_max) {
+                    used[bud] += cost;
+                    land_used += t->land;
+                    S->sel[S->cand[i].idx] = mark;
+                    selected++;
+                } else {
+                    if (used[bud] + cost <= max[bud]) {
+                        S->refused_land++;  /* the land pool, not the budget (set 11.2 rule 9) */
+                    }
+                    S->sel[S->cand[i].idx] = 0;
+                    refused++;
+                }
             }
         }
         for (k = 0; k < S->hiwater; k++) {
             st_slot *sl = &S->slot[k];
             uint32_t tp;
-            if (sl->phase != ST_ACTIVE || (sa1set_entry_of(R, sl->id) != NULL && S->sel[sl->idx] ==
-                                           S->pairs + pass * 0x40000000u)) {
+            if (sl->phase != ST_ACTIVE || (sa1set_entry_of(R, sl->id) != NULL && S->sel[sl->idx] == mark)) {
                 continue;
             }
             if (sl->held_mark == S->pairs) {
@@ -1027,18 +1150,18 @@ static void st_window(sa1g_world *w, st_state *S, const sa1set_registry *R)
             tp = st_task(w, k, NULL);
             if (tp != 0 && st_protected(w, sl->type, tp)) {
                 sl->held_mark = S->pairs;
-                if (sl->box) {
-                    more_box += sl->cost;
-                } else {
-                    more_ring += sl->cost;
-                }
+                more[sl->budget < ST_BUDGETS ? sl->budget : 0u] += sl->cost;
+                more_land += sl->land;
+                any = 1;
             }
         }
-        if (more_ring == 0 && more_box == 0) {
+        if (!any) {
             break;
         }
-        held_ring += more_ring;
-        held_box += more_box;
+        for (b = 0; b < ST_BUDGETS; b++) {
+            held[b] += more[b];
+        }
+        land_held += more_land;
     }
     sel_mark = S->pairs + (pass < 4u ? pass : 3u) * 0x40000000u;
     for (i = 0; i < n; i++) {
@@ -1047,8 +1170,10 @@ static void st_window(sa1g_world *w, st_state *S, const sa1set_registry *R)
         }
     }
     S->window_records = selected;
-    S->ring_units = ring_used;
-    S->box_units = box_used;
+    S->ring_units = used[SA1_SET_BUDGET_RING];
+    S->box_units = used[SA1_SET_BUDGET_BOX];
+    S->other_units = used[SA1_SET_BUDGET_OTHER];
+    S->land_units = land_used;
     S->refused_window += refused;
     if (refused != 0) {
         if (!S->cap_window) {
@@ -1084,6 +1209,7 @@ static void st_window(sa1g_world *w, st_state *S, const sa1set_registry *R)
         s1 = S->slot_of[idx];
         if (s1 != 0 && S->slot[s1 - 1u].id == e->id) {
             sl = &S->slot[s1 - 1u];
+            sl->d2 = S->cand[i].d2;
             if (sl->phase == ST_LEAVING) {
                 int marked = 0;
                 uint32_t tp = st_task(w, s1 - 1u, &marked);
@@ -1126,6 +1252,7 @@ static void st_window(sa1g_world *w, st_state *S, const sa1set_registry *R)
         sl->phase = ST_ACTIVE;
         S->slot_of[idx] = (uint16_t)(k + 1u);
         st_write_slot(w, S, k, e);
+        sl->d2 = S->cand[i].d2;
         if (k + 1u > S->hiwater) {
             S->hiwater = k + 1u;
         }
@@ -1158,6 +1285,9 @@ static int st_force(sa1g_world *w, st_state *S, uint32_t k)
                 marked = 1;
             }
         }
+    } else if (sa1set_type_of(sl->type) != NULL && (sa1set_type_of(sl->type)->states & SA1_SET_STATE_BROKEN)) {
+        /* 1.0.0-beta2: the general "used" state (the checkpoint's lit 0x0004): the word only; the type's own task reads it */
+        cond = (cond & ~4u) | ((sl->want_state & SA1_SET_STATE_BROKEN) ? 4u : 0u);
     }
     if (sl->type == SA1_OBJTYPE_O_GRING) {
         add = sl->want_bits & ~bits & 0xFFu;
@@ -1253,39 +1383,110 @@ static void st_apply(sa1g_world *w, st_state *S)
     }
 }
 
-/* the heap guard: hold the slots that could spawn in this step while the largest free block is below 32 KB */
+/* the heap guard (1.0.0-beta2, set 11.2 rule 8 [RS.1]: the heap is spent within the step). The slots that could spawn in
+ * this step (bit 15, no bit 0, no task) are taken budget NONE first, then nearest first (by the last window's squared
+ * distance, then the slot), the jump panels as one unit at their nearest one's place (set 10.4: the guard holds the whole
+ * chain or none of it); each unit is let through while the game heap's largest free block less the heap bytes of what this
+ * step has already let through (sa1set_heap) stays at SA1_SET_HEAP_HEADROOM or more (CCL_Init never returns from a failed
+ * CAlloc); the others are held (bit 0 set without a task, so the spawner passes them; post clears it) with
+ * SA1_EVENT_CAPACITY SA1_CAPACITY_SET_HEAP once per episode, and try again at the next step. Up to round 0.9.4b: one look,
+ * everything through at 32 KB or more. The step's spending starts with the heap of the units let through in the last
+ * ST_HEAP_OWED steps whose task lives: a new task takes its heap over its first execs (an iron ball: the post and its
+ * balls' tasks at its init, the balls' CCL_Init and their links' tasks at its second exec, the links' CCL_Init at its
+ * third; MEASURED set_test "bheavy": counted within the step only, 19 iron balls at arm 50 went live where 15 fit and
+ * CCL_Init faulted "CAlloc failed"). The block the guard reads already shows part of it: counted twice, it holds a little
+ * longer, never too little */
+static int st_hold_before(const st_slot *a, uint32_t ka, const st_slot *b, uint32_t kb)
+{
+    int na = a->budget == SA1_SET_BUDGET_NONE, nb = b->budget == SA1_SET_BUDGET_NONE;
+    if (na != nb) {
+        return na;
+    }
+    return a->d2 < b->d2 || (a->d2 == b->d2 && ka < kb);
+}
+
 static void st_hold(sa1g_world *w, st_state *S)
 {
-    uint32_t k, ready = 0, largest;
+    uint32_t k, ready = 0, largest, spent = 0, owed = 0, held_any = 0, chain_heap = 0, chain_k = ST_SLOTS, done_chain = 0;
+    uint16_t order[ST_SLOTS];
+    uint32_t n = 0, i, j;
     float p[3] = { 0.0f, 0.0f, 0.0f };
-    for (k = 0; k < S->hiwater && !ready; k++) {
+    for (k = 0; k < S->hiwater; k++) {
         uint32_t cond;
         if (S->slot[k].phase != ST_ACTIVE) {
+            S->slot[k].owed = 0;
             continue;
         }
         cond = st_rd16(w, st_cond(k) + 2u);
-        ready = (cond & 0x8000u) && !(cond & 1u) && st_task(w, k, NULL) == 0;
+        if (S->slot[k].owed != 0) {
+            S->slot[k].owed--;
+            if (st_task(w, k, NULL) != 0) {
+                owed += S->slot[k].heap;    /* its task may not have taken it all yet */
+            } else {
+                S->slot[k].owed = 0;        /* no task (not made, or gone): nothing owed */
+            }
+        }
+        if ((cond & 0x8000u) && !(cond & 1u) && st_task(w, k, NULL) == 0) {
+            ready = 1;
+            if (S->slot[k].type == SA1_OBJTYPE_O_JPANEL) {
+                chain_heap += S->slot[k].heap;
+                if (chain_k == ST_SLOTS || st_hold_before(&S->slot[k], k, &S->slot[chain_k], chain_k)) {
+                    chain_k = k;            /* the chain's place in the order: its nearest panel */
+                }
+            }
+            /* insertion by the order above (n is small: the slots entering at this step) */
+            for (i = n; i > 0 && st_hold_before(&S->slot[k], k, &S->slot[order[i - 1u]], order[i - 1u]); i--) {
+                order[i] = order[i - 1u];
+            }
+            order[i] = (uint16_t)k;
+            n++;
+        }
     }
     if (!ready) {
         return;
     }
     largest = st_heap_largest(w);
     S->heap_largest = largest;
-    if (largest >= ST_HEADROOM) {
-        S->cap_heap = 0;
-        return;
-    }
-    for (k = 0; k < S->hiwater; k++) {
-        uint32_t c = st_cond(k), cond;
-        if (S->slot[k].phase != ST_ACTIVE) {
+    spent = owed;
+    for (i = 0; i < n; i++) {
+        uint32_t kk = order[i], need;
+        int pass;
+        if (S->slot[kk].type == SA1_OBJTYPE_O_JPANEL) {
+            if (kk != chain_k) {
+                continue;                   /* the chain is decided once, at its nearest panel */
+            }
+            need = chain_heap;
+            done_chain = 1;
+        } else {
+            need = S->slot[kk].heap;
+        }
+        pass = largest >= SA1_SET_HEAP_HEADROOM && largest - SA1_SET_HEAP_HEADROOM >= spent;
+        if (pass) {
+            spent += need;
+            for (j = 0; j < n; j++) {
+                uint32_t kj = order[j];
+                if (kj == kk || (S->slot[kk].type == SA1_OBJTYPE_O_JPANEL && S->slot[kj].type == SA1_OBJTYPE_O_JPANEL)) {
+                    S->slot[kj].owed = ST_HEAP_OWED;    /* counted at the next steps while its task lives */
+                }
+            }
             continue;
         }
-        cond = st_rd16(w, c + 2u);
-        if ((cond & 0x8000u) && !(cond & 1u) && st_task(w, k, NULL) == 0) {
-            st_wr16(w, c + 2u, cond | 1u);  /* the spawner passes a condition with bit 0 */
-            S->slot[k].held = 1;
-            S->refused_heap++;
+        for (j = 0; j < n; j++) {
+            uint32_t kj = order[j];
+            int same = kj == kk || (S->slot[kk].type == SA1_OBJTYPE_O_JPANEL && S->slot[kj].type == SA1_OBJTYPE_O_JPANEL);
+            if (same) {
+                uint32_t c = st_cond(kj);
+                st_wr16(w, c + 2u, st_rd16(w, c + 2u) | 1u);    /* the spawner passes a condition with bit 0 */
+                S->slot[kj].held = 1;
+                S->refused_heap++;
+                held_any = 1;
+            }
         }
+    }
+    (void)done_chain;
+    if (!held_any) {
+        S->cap_heap = 0;
+        return;
     }
     if (!S->cap_heap) {
         st_char_pos(w, p);
@@ -1320,6 +1521,7 @@ static void st_pre(sa1g_world *w, int32_t sub, void *user)
     if (S != NULL) {
         st_apply(w, S);
         st_hold(w, S);
+        sa1wsh_pre(w, sub);                 /* 1.0.0-beta2: the host state (a world without records never gets here) */
     }
     if (w->set_test_pre != NULL) {
         w->set_test_pre(w, sub);
@@ -1478,6 +1680,7 @@ static void st_post(sa1g_world *w, int32_t sub, void *user)
         }
         if ((cond & 4u) && !(sl->cond_prev & 4u)) {
             st_push(w, S, k, SA1_SET_EVENT_BROKEN, cond, bits);
+            sa1wsh_used(w, sl->id, sl->type);   /* 1.0.0-beta2: a checkpoint lit (R100.12: from the slot's 0x0004) */
         }
         if (bits != sl->bits_prev) {
             st_push(w, S, k, SA1_SET_EVENT_USERBITS, cond, bits);
@@ -1485,6 +1688,7 @@ static void st_post(sa1g_world *w, int32_t sub, void *user)
         sl->cond_prev = cond;
         sl->bits_prev = bits;
     }
+    sa1wsh_post(w, sub);                    /* 1.0.0-beta2: the host state reads the switch flags back */
 }
 
 /* ---- the bridge ------------------------------------------------------------------------------------------------------- */
@@ -1545,6 +1749,10 @@ void sa1w_set_world_info(const struct sa1g_world *w, sa1set_world_info *out)
     out->window_records = S->window_records;
     out->ring_units = S->ring_units;
     out->box_units = S->box_units;
+    out->other_units = S->other_units;
+    out->land_units = S->land_units;
+    out->refused_land = S->refused_land;
+    out->panels_off = S->panels_off;
     out->refused_window = S->refused_window;
     out->refused_heap = S->refused_heap;
     out->heap_largest = st_heap_largest(w);

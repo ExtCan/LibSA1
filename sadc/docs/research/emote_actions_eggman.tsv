@@ -1,0 +1,29 @@
+# emote_actions_eggman.tsv - b2-gen 2026-11-22 (G-SA1 1.0.0-beta2, step E; SADC/docs/research/emotes_ev.md 16.2). The action table (PL_ACTION list at 8C57008C, 24 rows) of Dr. Eggman and the 3 extra body motions beside it, numbers, addresses and names only; no label column (carry item C5). internal_name: the motion's file name (its SA Tools file name, as the six older files). object: the body object's address (24 nodes). ev_speed: frames per call of the event queue (8C04B57C) that gives the gameplay rate in a libsa1 world (the queue advances twice per pair: the display is called from the exec on every step, emotes_ev.md 16.2.2). probe: none yet (L7 / E4 play them). Made by sadc/build/research/b2/b2-gen/make_et_tsv.py from SADC/baserom.
+action	internal_name	class	wheel	play	frames	mtnmode	next	chain	link	racio	ev_speed	object	nodes	image	motion_addr	action_addr	dup_of	needs	set_by	probe
+0	g_g0001_eggman	stand	yes	loop	30	3	0		1.0000	1.0000	1	8C57A6BC	24	1ST_READ	8C57C0D0	8C57C0DC				
+1	g_g0001_eggman	stand	yes	once	30	4	2	1 > 2	1.0000	1.0000	1	8C57A6BC	24	1ST_READ	8C57C0D0	8C57C0DC	0			
+2	g_g0001_eggman	stand	yes	loop	30	3	2		1.0000	1.0000	1	8C57A6BC	24	1ST_READ	8C57C0D0	8C57C0DC	0			
+3	g_g0001_eggman	stand	yes	once	30	4	0	3 > 0	1.0000	1.0000	1	8C57A6BC	24	1ST_READ	8C57C0D0	8C57C0DC	0			
+4	g_g0002_eggman	move	yes	loop	40	3	4		1.0000	1.0000	1	8C57A6BC	24	1ST_READ	8C57E7C4	8C57E7D0				
+5	g_g0002_eggman	move	yes	loop	40	3	5		1.0000	1.0000	1	8C57A6BC	24	1ST_READ	8C57E7C4	8C57E7D0	4			
+6	g_g0003_eggman	move	yes	loop	40	3	6		1.0000	1.0000	1	8C57A6BC	24	1ST_READ	8C5813D8	8C5813E4				
+7	g_g0003_eggman	move	yes	loop	40	3	7		1.0000	1.0000	1	8C57A6BC	24	1ST_READ	8C5813D8	8C5813E4	6			
+8	g_g0003_eggman	move	yes	loop	40	3	8		1.0000	1.0000	1	8C57A6BC	24	1ST_READ	8C5813D8	8C5813E4	6			
+9	g_g0001_eggman	stand	yes	loop	30	10	9		1.0000	1.0000	1	8C57A6BC	24	1ST_READ	8C57C0D0	8C57C0DC	0			
+10	g_g0001_eggman	stand	yes	loop	30	3	10		1.0000	1.0000	1	8C57A6BC	24	1ST_READ	8C57C0D0	8C57C0DC	0			
+11	g_g0001_eggman	stand	yes	loop	30	3	11		1.0000	1.0000	1	8C57A6BC	24	1ST_READ	8C57C0D0	8C57C0DC	0			
+12	g_g0001_eggman	stand	yes	once	30	4	13	12 > 13	1.0000	1.0000	1	8C57A6BC	24	1ST_READ	8C57C0D0	8C57C0DC	0			
+13	g_g0001_eggman	stand	yes	loop	30	3	13		1.0000	1.0000	1	8C57A6BC	24	1ST_READ	8C57C0D0	8C57C0DC	0			
+14	g_g0001_eggman	stand	yes	once	30	4	0	14 > 0	1.0000	1.0000	1	8C57A6BC	24	1ST_READ	8C57C0D0	8C57C0DC	0			
+15	g_g0004_eggman	brake	yes	once	30	4	0	15 > 0	1.0000	1.0000	1	8C57A6BC	24	1ST_READ	8C582FAC	8C582FB8				
+16	g_g0005_eggman	brake	yes	once	30	4	0	16 > 0	1.0000	1.0000	1	8C57A6BC	24	1ST_READ	8C584A60	8C584A6C				
+17	g_g0001_eggman	stand	yes	once	30	4	18	17 > 18	1.0000	1.0000	1	8C57A6BC	24	1ST_READ	8C57C0D0	8C57C0DC	0			
+18	g_g0001_eggman	stand	yes	loop	30	3	18		1.0000	1.0000	1	8C57A6BC	24	1ST_READ	8C57C0D0	8C57C0DC	0			
+19	g_g0001_eggman	stand	yes	loop	30	3	0		1.0000	1.0000	1	8C57A6BC	24	1ST_READ	8C57C0D0	8C57C0DC	0			
+20	g_g0001_eggman	stand	yes	loop	30	3	20		1.0000	1.0000	1	8C57A6BC	24	1ST_READ	8C57C0D0	8C57C0DC	0			
+21	g_g0001_eggman	stand	yes	loop	30	3	21		1.0000	1.0000	1	8C57A6BC	24	1ST_READ	8C57C0D0	8C57C0DC	0			
+22	g_g0001_eggman	stand	yes	once	30	4	23	22 > 23 > 0	1.0000	1.0000	1	8C57A6BC	24	1ST_READ	8C57C0D0	8C57C0DC	0			
+23	g_g0001_eggman	stand	yes	once	30	4	0	23 > 0	1.0000	1.0000	1	8C57A6BC	24	1ST_READ	8C57C0D0	8C57C0DC	0			
+-	g_g0006_eggman	extra:pose	yes	once	31						1	8C57A6BC		1ST_READ	8C586904			not in the action table: EV_SetMotion (8C04B528) with the body object 8C57A6BC		
+-	g_g0007_eggman	extra:pose	yes	once	90						1	8C57A6BC		1ST_READ	8C58A258			not in the action table: EV_SetMotion (8C04B528) with the body object 8C57A6BC		
+-	g_g0008_eggman	extra:pose	yes	once	90						1	8C57A6BC		1ST_READ	8C58FB2C			not in the action table: EV_SetMotion (8C04B528) with the body object 8C57A6BC		

@@ -34,6 +34,19 @@ follows the new number (> 0.25). Which entries lift stays the research's rule (t
 amount is the draw's (Big's EV00D0 #1, #7, #8: rigid 3.73, drawn 4.36). The generator stops when an entry it lifts has no
 measured line or a number outside 0..8.
 
+Round 1.0.0-beta2 (b2-gen; emotes_ev.md 16.2.3, master D6): Dr. Eggman (kind 1, his body 8C57A6BC: 20) and Tikal (kind 4,
+her body 0CB09818 in TIKAL_PROG: 36), on their own bodies only (not the 19 on Eggman's cutscene copies), their wheels'
+rows and extras from emote_actions_eggman.tsv / emote_actions_tikal.tsv for the copies check. Their lifts: no LIB world
+can play their cutscene animations before step E's runtime (the loader's bodies, the refusals, em_gated: src/sa1_emote*.c),
+so an entry of kind 1 or 4 the research lifts takes its drawn lift from tools/emote_lift.tsv when a line is there and
+the research's rigid number until then (said per entry in the generated comment). Tails' lift rule (carry item C1): his
+lowest drawn point is usually one of his two swinging tails, so his drawn lifts must be measured over a whole tail cycle -
+tools/emote_lift.tsv's `pairs` column at least 90 on every kind-2 row (tests/emote_test.c --measure-lift) - or the
+generator stops (tests/emote_test.c ev_lift_tails checks the result: his lifted poses within 0.10 of the stand).
+Step E's gate: the generated sa1ev_list_of gives kinds 1 and 4 only while SA1EM_EGGTIK_LISTED is 1 (the same rule as
+src/sa1_emote_names.c: never until src/sa1_emote.h defines SA1EM_EGGTIK_BUILT, then -O0 at once and the optimised archives
+once it is 1); sa1ev_list_all gives every list.
+
     py -3.12 tools/gen_emote_events.py [--sadc DIR] [--out FILE] [--check]
     py -3.12 tools/gen_emote_events.py --evidence-from SADC/build/research/plan100/anim     (writes tools/emote_events.tsv)
 
@@ -63,7 +76,14 @@ CHARS = [
     (5, "amy", [0x8C4C7C3C], 88),
     (6, "gamma", [0x8C42CC34], 31),
     (7, "big", [0x8C52F298], 35),
+    (1, "eggman", [0x8C57A6BC], 20),       # 1.0.0-beta2 step E (D6): his own body only, not his 32 cutscene copies
+    (4, "tikal", [0x0CB09818], 36),        # 1.0.0-beta2 step E (D6): her body in TIKAL_PROG (103 nodes)
 ]
+GATED_KINDS = (1, 4)        # step E's gate (the docstring)
+DRAWN_LATER = (1, 4)        # their lifts: the research's until a drawn line exists (the docstring)
+TAILS_CYCLE_PAIRS = 90      # C1: Tails' drawn lifts measured over at least this many pairs (a whole tail cycle)
+
+BODY_IMAGES = ("1ST_READ", "TIKAL_PROG")    # where the bodies live (TIKAL_PROG loaded at its overlays.json address)
 # SA1_CHAR_* of the research's cast names (event copies count as the character: emotes_ev.md 3.2 `cast`; the E-10x robots
 # shaped like E-102 are other robots and are not E-102)
 CAST_BIT = {"sonic": 0, "eggman": 1, "eggman_eventcopy": 1, "tails": 2, "tails_flight": 2, "tails_eventcopy": 2, "knuckles": 3,
@@ -165,12 +185,30 @@ def read_tsv(path):
     return rows
 
 
+def body_images(sadc, ovs):
+    """the images the bodies live in: 1ST_READ and TIKAL_PROG (step E: Tikal's body)"""
+    out = [Image(open(os.path.join(sadc, "baserom", "1ST_READ.BIN"), "rb").read(), 0x8C010000)]
+    t = ovs["TIKAL_PROG"]
+    d = open(os.path.join(sadc, t["bin_path"]), "rb").read()
+    if len(d) != t["size"]:
+        raise SystemExit("TIKAL_PROG: image size %d, overlays.json %d" % (len(d), t["size"]))
+    out.append(Image(d, int(t["load_addr"], 16)))
+    return out
+
+
+def image_of(images, a):
+    for img in images:
+        if img.inside(a, 0x34):
+            return img
+    raise SystemExit("body %08X is in none of %s" % (a, ", ".join(BODY_IMAGES)))
+
+
 def scan(sadc):
     ovs = {o["name"]: o for o in json.load(open(os.path.join(sadc, "baserom", "overlays.json"), encoding="utf-8"))}
-    first = Image(open(os.path.join(sadc, "baserom", "1ST_READ.BIN"), "rb").read(), 0x8C010000)
+    imgs = body_images(sadc, ovs)
     bodies = {}         # phys -> (kind, object index, nodes, shape)
     for kind, name, roots, _ in CHARS:
-        shapes = [tree_nodes(first, r) for r in roots]
+        shapes = [tree_nodes(image_of(imgs, r), r) for r in roots]
         for oi, r in enumerate(roots):
             if shapes[oi] != shapes[0]:
                 raise SystemExit("%s: body %08X has another tree than the main body" % (name, r))
@@ -210,9 +248,10 @@ def gameplay_copies(sadc):
     "yes"), hashed as the bindings are, with the body's node count: an EV motion with one of them is a copy of gameplay"""
     ovs = {o["name"]: o for o in json.load(open(os.path.join(sadc, "baserom", "overlays.json"), encoding="utf-8"))}
     images = {"1ST_READ": Image(open(os.path.join(sadc, "baserom", "1ST_READ.BIN"), "rb").read(), 0x8C010000)}
+    bimgs = body_images(sadc, ovs)
     out = {}
     for kind, name, roots, _ in CHARS:
-        nn = tree_nodes(images["1ST_READ"], roots[0])[0]
+        nn = tree_nodes(image_of(bimgs, roots[0]), roots[0])[0]
         hs = set()
         path = os.path.join(sadc, "docs", "research", "emote_actions_%s.tsv" % name)
         with open(path, encoding="utf-8") as f:
@@ -239,7 +278,13 @@ def build(sadc, evidence, lifts=LIFTS):
     files, binds = scan(sadc)
     ev = read_tsv(evidence)
     copies = gameplay_copies(sadc)
-    drawn = {(int(r["kind"]), r["name"]): float(r["lift"]) for r in read_tsv(lifts)["drawn"]}
+    lrows = read_tsv(lifts)["drawn"]
+    drawn = {(int(r["kind"]), r["name"]): float(r["lift"]) for r in lrows}
+    for r in lrows:     # C1: Tails' lifts over a whole tail cycle (the docstring)
+        if int(r["kind"]) == 2 and int(r.get("pairs") or 0) < TAILS_CYCLE_PAIRS:
+            raise SystemExit("tails %s: drawn lift measured over %s pairs (C1: at least %d, a whole tail cycle; run "
+                             "emote_test --measure-lift)" % (r["name"], r.get("pairs") or "?", TAILS_CYCLE_PAIRS))
+
     mot = {(int(r["kind"]), int(r["obj"]), r["hash"]): r for r in ev["motion"]}
     cast = {r["overlay"]: r["cast"] for r in ev["cast"]}
     per = collections.OrderedDict()     # (kind, obj, hash) -> bindings in scan order (overlay, then address)
@@ -289,8 +334,12 @@ def build(sadc, evidence, lifts=LIFTS):
             e["order"] = order[e["event"]]
             e["name"] = "ev%04x_%u" % (e["event"], e["order"])
         for e in ents:
+            e["rigid"] = False
             if e["lift"] > 0.0:     # r1-fix-ev: the drawn body's lift (the docstring)
                 d = drawn.get((kind, e["name"]))
+                if d is None and kind in DRAWN_LATER:
+                    e["rigid"] = True       # step E: the research's number until a LIB world can draw it (the docstring)
+                    continue
                 if d is None:
                     raise SystemExit("%s %s: no drawn lift in %s (run emote_test --measure-lift)" % (name, e["name"], lifts))
                 if not (0.0 <= d <= 8.0):
@@ -343,8 +392,22 @@ def render(lists, frows):
     w(" * `action` / `motion` are addresses in the home cutscene's image (loaded at 0x0CB80000); `bytes` the copy's size (header,")
     w(" * per-node table, keys); `pace` the cutscene's own speed (frames per 1/30 s); `lift` SA1 units (SA1_EMOTE_F_LIFTED; the drawn")
     w(" * body's, tools/emote_lift.tsv).")
+    w(" *")
+    w(" * Step E (round 1.0.0-beta2, sadc docs/research/emotes_ev.md 16.2.3-16.2.4): Dr. Eggman's (kind 1) and Tikal's (kind 4)")
+    w(" * cutscene animations are in this table, but sa1ev_list_of gives them only while SA1EM_EGGTIK_LISTED is 1: never until")
+    w(" * src/sa1_emote.h defines SA1EM_EGGTIK_BUILT (their runtime: the loader's bodies, the refusals, em_gated), then in the")
+    w(" * -O0 build at once and in the optimised archives once SA1EM_EGGTIK_BUILT is 1 (set once L7 passes). sa1ev_list_all")
+    w(" * gives every list (tests/emote_test.c E1).")
     w(" */")
     w('#include "sa1_emote_ev.h"')
+    w("")
+    w("#if !defined(SA1EM_EGGTIK_BUILT)")
+    w("#define SA1EM_EGGTIK_LISTED 0")
+    w("#elif SA1EM_EGGTIK_BUILT || !defined(__OPTIMIZE__)")
+    w("#define SA1EM_EGGTIK_LISTED 1")
+    w("#else")
+    w("#define SA1EM_EGGTIK_LISTED 0")
+    w("#endif")
     w("")
     w("const sa1ev_file sa1ev_files[%d] = {" % len(frows))
     for i, f in enumerate(frows):
@@ -371,7 +434,8 @@ def render(lists, frows):
             w("    /* %3d */ { 0x%04Xu, %2du, %du, %3du, %3du, %2du, %du, 0x%04Xu, 0x%08Xu, 0x%08Xu, %6du, %-11s %-11s 0x%03Xu, %du, %2du, &k_events[%d], \"%s\" }," % (
                 i, e["event"], e["order"], e["obj"], fidx[e["event"]], e["frames"], e["nodes"], e["type"], e["inp"], e["action"],
                 e["motion"], e["bytes"], c_float(e["pace"]) + ",", c_float(e["lift"]) + ",", e["flags"], 1 if e["loop"] else 0,
-                len(e["events"]), eoff[tuple(e["events"])], e["name"]))
+                len(e["events"]), eoff[tuple(e["events"])], e["name"]) + (
+                "  /* lift: the research's rigid number, not drawn yet */" if e.get("rigid") else ""))
         w("};")
         w("")
     w("static const sa1ev_list k_lists[%d] = {" % len(lists))
@@ -379,7 +443,10 @@ def render(lists, frows):
         w("    { %d, %du, k_%s }," % (kind, len(ents), name))
     w("};")
     w("")
-    w("const sa1ev_list *sa1ev_list_of(int32_t kind)")
+    w("const sa1ev_list *sa1ev_list_all(int32_t kind);")
+    w("")
+    w("/* every list, step E's gate ignored */")
+    w("const sa1ev_list *sa1ev_list_all(int32_t kind)")
     w("{")
     w("    uint32_t i;")
     w("    for (i = 0; i < (uint32_t)(sizeof k_lists / sizeof k_lists[0]); i++) {")
@@ -388,6 +455,14 @@ def render(lists, frows):
     w("        }")
     w("    }")
     w("    return NULL;")
+    w("}")
+    w("")
+    w("const sa1ev_list *sa1ev_list_of(int32_t kind)")
+    w("{")
+    w("    if (!SA1EM_EGGTIK_LISTED && (%s)) {" % " || ".join("kind == %d" % k for k in GATED_KINDS))
+    w("        return NULL;                /* step E: not listed yet (the comment at the top) */")
+    w("    }")
+    w("    return sa1ev_list_all(kind);")
     w("}")
     return "\n".join(out) + "\n"
 

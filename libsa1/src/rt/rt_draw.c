@@ -935,6 +935,18 @@ void njDrawModel(NJS_MODEL *model)
     rt_cap_model(RT_CAP_NJMODEL, model);
 }
 
+/* 8C638DEC: an SDK model draw between a draw-state save and restore - 8C605DAC, 8C62CC00(model), 8C605E0A (READ sadc
+ * asm 8C638540.src and build/staging/100/B1/LANDING.md 4; 1.0.0-beta2, lane b2-o-lib: until then a `void` stub line,
+ * which made the switch's base and button, its only 1.0 callers with 8C06147C, invisible in the capture). In njDrawModel's
+ * shape: the state stores run as the game's, the model is recorded at XMTRX as njDrawModel records it */
+void func_8C638DEC(NJS_MODEL *model);
+void func_8C638DEC(NJS_MODEL *model)
+{
+    func_8C605DAC();
+    njDrawModel(model);
+    func_8C605E0A();
+}
+
 /* njDrawObject's tree walk */
 static void rt_cap_tree(NJS_OBJECT *obj)
 {

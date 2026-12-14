@@ -100,7 +100,15 @@ typedef struct sa1pv_wcopy {
     float rotation[9];          /* host rotation of an INNER type (all zero: none) */
     uint32_t cond;              /* ssCondition */
     uint32_t bits;              /* scUserFlag */
+    /* 1.0.0-beta2 (SA1_API_SET_CATALOGUE, set 11.2 rule 5): the description's raw words (a raw axis of the type: its word,
+       0 without its flag), as a record's */
+    uint32_t flags;             /* SA1_SET_REC_RAW_* */
+    uint16_t raw_ang[3];
 } sa1pv_wcopy;
+
+/* 1.0.0-beta2: 1 when the type has a picture in this build's table (sa1_preview.c k_tinfo) and the library runs it (its
+   catalogue row's lib); the world side hooks the execs of these types (sa1set_type.execs) */
+int sa1pv_type_ok(uint32_t type);
 
 /* the showcase world of a kind, booted (errors are recorded with sa1_fail) */
 sa1_status sa1wp_create(sa1_context *ctx, int32_t kind, struct sa1g_world **out);

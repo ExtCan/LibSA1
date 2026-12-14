@@ -22,7 +22,10 @@
 #include "sa1_preview.h"    /* round 0.9.4b: sa1pv_destroy_all (the object showcases) */
 #include "sa1_question.h"   /* round 0.9.9: SA1_CREATE_QUESTION */
 #include "sa1_skin.h"       /* round 0.9.9f: SA1_CREATE_SKIN */
+#include "sa1_skin_super.h" /* 1.0.0-beta2 (beta 1c): sk_super_capable, a skin from files in a General world */
 #include "sa1_emote_ev.h"   /* round 100-EV: the cutscene poses' lift (SA1_COPT_EMOTE_LIFT) */
+#include "sa1_motion.h"     /* libsa1 0.7: a MOTION entry's CPU pose and render hint (sa1mo_world_drawn) */
+#include "sa1_pose_edit.h"  /* 1.0.0-beta2 (lane b2-pose): the pose edit layer (SA1_API_POSE_EDIT, host deviation D-P1) */
 
 #include <stddef.h>
 #include <stdio.h>
@@ -327,6 +330,7 @@ typedef struct sa1_char {
     int32_t start_rings;            /* API 0.3 (SA1_CREATE_START_RINGS): rings set when the world is built, -1 = none */
     int32_t question_still;         /* round 0.9.9: SA1_COPT_QUESTION_SPIN 0 (sa1q_char_still) */
     sa1k_char *skin;                /* round 0.9.9f: SA1_CREATE_SKIN */
+    sa1pe_layer *pe;                /* 1.0.0-beta2 (sa1_pose_edit.c): the pose edit layer while one is on (render only) */
 } sa1_char;
 
 static sa1_char *get_char(const sa1_context *ctx, sa1_character_id id)
@@ -339,12 +343,6 @@ static sa1_char *get_char(const sa1_context *ctx, sa1_character_id id)
     if (slot >= SA1_MAX_INSTANCES || !ctx->inst[slot] || ctx->inst_gen[slot] != gen)
         return NULL;
     return (sa1_char *)(void *)ctx->inst[slot];
-}
-
-static sa1_instance *get_inst(const sa1_context *ctx, sa1_character_id id)
-{
-    sa1_char *ch = get_char(ctx, id);
-    return ch ? &ch->inst : NULL;
 }
 
 /* host yaw (radians, counter-clockwise about the up axis, 0 = SA1 +X) <-> the game's taskwk.ang.y: the
@@ -364,8 +362,19 @@ static float bams_to_yaw(uint32_t a)
     return (float)(-(double)(int16_t)(uint16_t)(a & 0xFFFFu) * (SA1_TWO_PI / 65536.0));
 }
 
+/* 1.0.0-beta2 (sa1_pose_edit.c): the pose edit layer goes (a tick, a puppet's pose, the world's or the character's end) */
+static void pe_drop(sa1_context *ctx, sa1_char *ch)
+{
+    if (ch->pe != NULL) {
+        sa1pe_layer_free(ctx, ch->pe);
+        ch->pe = NULL;
+        ch->rgen++;
+    }
+}
+
 static void world_destroy(sa1_context *ctx, sa1_char *ch)
 {
+    pe_drop(ctx, ch);
     /* the capture reads the world's memory: it goes first */
     sa1_capture_free(ctx, ch->cap);
     ch->cap = NULL;
@@ -552,10 +561,21 @@ static sa1_status char_create(sa1_context *ctx, const sa1_character_desc *desc_i
             return sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "SA1_CREATE_SKIN: only kind 0");
         if (d.flags & SA1_CREATE_PUPPET)
             return sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "SA1_CREATE_SKIN: a puppet has no world (SA1_CREATE_PUPPET)");
-        if (d.flags & (SA1_CREATE_SUPER_CAPABLE | SA1_CREATE_QUESTION))
-            return sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "SA1_CREATE_SKIN: not with SA1_CREATE_SUPER_CAPABLE or SA1_CREATE_QUESTION");
+        if (d.flags & SA1_CREATE_QUESTION)
+            return sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "SA1_CREATE_SKIN: not with SA1_CREATE_QUESTION");
         if (desc_in->struct_size < offsetof(sa1_character_desc, skin) + sizeof d.skin || d.skin == NULL)
             return sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "SA1_CREATE_SKIN: sa1_character_desc.skin is not given");
+        /* 1.0.0-beta2 (beta 1c, lane b2-1c-super; sadc docs/research/gsa1_100_skins.md 3.12.1, build/research/plan100b2/1c/section.md D-1c-1, D-1c-3):
+           SA1_CREATE_SUPER_CAPABLE goes with a skin only for a skin from files (sa1_skin_desc.file) in the General form (SA1_CREATE_SUPER with
+           SA1_SUPER_GENERAL), the world G-SA1's own transforming Sonic gets; a disc skin and every other Super world keep their refusal */
+        if (d.flags & SA1_CREATE_SUPER_CAPABLE) {
+            if (d.skin->struct_size < offsetof(sa1_skin_desc, file) + sizeof d.skin->file || d.skin->file == NULL)
+                return sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "SA1_CREATE_SKIN: not with SA1_CREATE_SUPER_CAPABLE for a skin of the disc "
+                                "(only a skin from files turns Super)");
+            if (!(d.flags & SA1_CREATE_SUPER) || !(d.super_flags & SA1_SUPER_GENERAL))
+                return sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "SA1_CREATE_SKIN with SA1_CREATE_SUPER_CAPABLE: only in the General form "
+                                "(SA1_CREATE_SUPER with SA1_SUPER_GENERAL)");
+        }
     }
     if ((d.flags & SA1_CREATE_PUPPET) && (d.flags & SA1_CREATE_WORLD))
         return sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "a puppet has no world (SA1_CREATE_PUPPET with SA1_CREATE_WORLD)");
@@ -614,6 +634,11 @@ static sa1_status char_create(sa1_context *ctx, const sa1_character_desc *desc_i
         st = sa1k_load(ctx, d.skin, &skin_q);
         if (st != SA1_OK)
             return st;
+        /* 1.0.0-beta2 (beta 1c, lane b2-1c-super; D-1c-1, the owner's answer 39 "No super model, no transformation"): a skin from files without a
+           Super Sonic body (src/sa1_skin_super.c) is never worn in a Super-capable world */
+        if ((d.flags & SA1_CREATE_SUPER_CAPABLE) && !sk_super_capable(sa1k_state_file(skin_q)))
+            return sa1_fail(ctx, SA1_ERR_UNSUPPORTED, "skin %s has no Super Sonic body file: it does not turn Super",
+                            d.skin->struct_size >= offsetof(sa1_skin_desc, id) + sizeof d.skin->id && d.skin->id != NULL ? d.skin->id : "?");
     }
     if ((d.flags & SA1_CREATE_SUPER_CAPABLE) && d.kind == SA1_CHAR_SONIC) {
         /* round 6a: his Super body's textures (sa1_loader.c load_other_body) */
@@ -1425,6 +1450,9 @@ static sa1_status pose_eval_current(sa1_context *ctx, sa1_char *ch)
     sa1_pose_override ov[3];
     uint32_t nov = 0;
     sa1_status st;
+    const sa1_charset *ecs = cs;    /* libsa1 0.7: the charset and frame the pose is evaluated with (a MOTION entry's below) */
+    sa1_charset mcs;
+    float eframe = ch->inst.frame;
     if (!cs)
         return SA1_ERR_NOT_LOADED;
     object = cs->main_object;
@@ -1438,6 +1466,39 @@ static sa1_status pose_eval_current(sa1_context *ctx, sa1_char *ch)
     } else {
         action = -1;
     }
+#if !defined(SA1_NO_WORLD)
+    {
+        /* libsa1 0.7 (SA1_API_EMOTE_EX; b2-p1's note "char"): while the world's emote draws a MOTION step (a loaded animation
+           file, src/sa1_motion.c), the CPU pose of a hidden pair is that motion at the queue head's frame on the kind's main
+           body (the Super body in a General world's look), as the display draws it: the same keys as the world's copy, through
+           a copy of the charset whose motion pool is that one motion. Render only, no game state */
+        const sa1_motion *mv = NULL;
+        float mf = 0.0f;
+        if (ch->world != NULL && sa1mo_world_drawn(ctx, ch->world, &mv, &mf) && mv != NULL) {
+            int32_t eff, arch, mobj = cs->main_object, mmot = -1;
+            float mlift;
+            if (!(cs->num_actions > 0 && general_drawn(cs, ch, 0, &eff, &mobj, &mmot, &mlift, &arch)))
+                mobj = cs->main_object;
+            if (mobj >= 0 && (uint32_t)mobj < cs->objects.count &&
+                SA1_VEC(cs->objects, sa1_object)[mobj].num_nodes == mv->num_nodes) {
+                mcs = *cs;
+                mcs.motions.data = (void *)(uintptr_t)mv;
+                mcs.motions.count = 1;
+                mcs.motions.cap = 1;
+                mcs.motions.elem = (uint32_t)sizeof(sa1_motion);
+                ecs = &mcs;
+                object = mobj;
+                motion = 0;
+                eframe = mf;
+                lift = 0.0f;
+                if (mobj == cs->main_object)
+                    ch->pose_archive = 0;
+                else if (general_drawn(cs, ch, 0, &eff, &mobj, &mmot, &mlift, &arch))
+                    ch->pose_archive = arch;
+            }
+        }
+    }
+#endif
 #if !defined(SA1_NO_WORLD)
     /* round 0.9.8 (096 4.7 d, look096.md 7.1.6): the head and the eyes the look task turned in the world's own copy of the model
        (Tails' eyes move by translation): a hidden pair does not show them at rest. Render only, no game state */
@@ -1458,10 +1519,10 @@ static sa1_status pose_eval_current(sa1_context *ctx, sa1_char *ch)
         memcpy(keep, ch->inst.position, sizeof keep);
         for (k = 0; k < 3; k++)
             ch->inst.position[k] += hup[k];
-        st = sa1_pose_evaluate_ov(ctx, cs, &ch->inst, object, motion, ch->inst.frame, 0u, ov, nov);
+        st = sa1_pose_evaluate_ov(ctx, ecs, &ch->inst, object, motion, eframe, 0u, ov, nov);
         memcpy(ch->inst.position, keep, sizeof keep);
     } else {
-        st = sa1_pose_evaluate_ov(ctx, cs, &ch->inst, object, motion, ch->inst.frame, 0u, ov, nov);
+        st = sa1_pose_evaluate_ov(ctx, ecs, &ch->inst, object, motion, eframe, 0u, ov, nov);
     }
     if (st != SA1_OK)
         return st;
@@ -1552,8 +1613,14 @@ static sa1_status skin_from_pose(sa1_context *ctx, sa1_char *ch, const sa1_chars
     if (st != SA1_OK)
         return st;
     object = cs->main_object;
-    if (action >= 0 && (uint32_t)action < cs->num_actions && cs->actions[action].status == SA1_ACTION_OK)
+    if (action >= 0 && (uint32_t)action < cs->num_actions && cs->actions[action].status == SA1_ACTION_OK) {
+        int32_t eff, motion = cs->actions[action].motion, arch;
+        float lift;
         object = cs->actions[action].object;
+        /* 1.0.0-beta2 (beta 1c, lane b2-1c-super; plan100b2/1c/section.md 2.1, 4.2): the object the CPU pose drew (pose_eval_current: the General
+           form's Super body / ball while its look is on), so a skin from files is told a hidden Super pair; any other world: unchanged */
+        (void)general_drawn(cs, ch, action, &eff, &object, &motion, &lift, &arch);
+    }
     sa1_from_host_point(ctx, ch->inst.position, t);
     t[1] += cs->has_physics ? cs->physics.center_height : 0.0f;
     sa1k_note_pose(ch->skin, cs, object, ch->inst.node_mtx, t);
@@ -1706,6 +1773,12 @@ static void pair_info(const sa1_charset *cs, sa1_char *ch, int32_t slot)
     memset(ri, 0, sizeof *ri);
     if (!ch->have_last || !ch->last.valid || ch->last.action != ch->last.reqaction)
         return;
+#if !defined(SA1_NO_WORLD)
+    /* libsa1 0.7 (b2-p1's note "char"): a MOTION step is drawn (a loaded animation file): the hint would read the gameplay
+       action's motion, not the one drawn: none (the shorter way), as for a draw without a steady action */
+    if (ch->world != NULL && sa1mo_world_drawn(NULL, ch->world, NULL, NULL))
+        return;
+#endif
     ri->valid = 1;
     ri->action = (int32_t)ch->last.action;
     ri->eff = ri->action;
@@ -1904,6 +1977,7 @@ sa1_status sa1_character_tick(sa1_context *ctx, sa1_character_id id, const sa1_i
     float wdt = dt;     /* what the world runs with: a follower of a libsa1 character runs its leader's steps, whatever dt */
     if (!ch)
         return SA1_ERR_NOT_FOUND;
+    pe_drop(ctx, ch);   /* 1.0.0-beta2: a tick ends a pose edit layer, whatever it returns */
     if (mesh_out && mesh_out->struct_size >= sizeof(uint32_t)) {
         mesh_out->num_triangles = 0;
         mesh_out->triangles_needed = 0;
@@ -2058,6 +2132,7 @@ sa1_status sa1_character_pose(sa1_context *ctx, sa1_character_id id, const sa1_p
     mesh_src s;
     if (!inst)
         return SA1_ERR_NOT_FOUND;
+    pe_drop(ctx, ch);   /* 1.0.0-beta2: a new pose ends a pose edit layer */
     if (!pose_in || pose_in->struct_size < sizeof(uint32_t))
         return SA1_ERR_INVALID_ARGUMENT;
     memset(&pose, 0, sizeof pose);
@@ -2107,12 +2182,17 @@ sa1_status sa1_character_pose(sa1_context *ctx, sa1_character_id id, const sa1_p
 
 sa1_status sa1_character_geometry(const sa1_context *ctx, sa1_character_id id, const sa1_geometry **out)
 {
-    sa1_instance *inst = get_inst(ctx, id);
+    sa1_char *ch = get_char(ctx, id);
+    sa1_instance *inst = ch ? &ch->inst : NULL;
     if (!out)
         return SA1_ERR_INVALID_ARGUMENT;
     *out = NULL;
     if (!inst)
         return SA1_ERR_NOT_FOUND;
+    if (ch->pe != NULL) {
+        *out = sa1pe_layer_geometry(ch->pe);    /* 1.0.0-beta2: the edited pose (D-P1, render only) */
+        return SA1_OK;
+    }
     *out = &inst->geom;
     return SA1_OK;
 }
@@ -3484,6 +3564,11 @@ static sa1_status render_build(sa1_context *ctx, sa1_char *ch, float alpha, cons
     uint32_t nt, nd, ns, nl, t, k, i, moved = 0, xt = 0, xd = 0;
     int interp = 0, lerp_ok = 0, same = 0;
     sa1_status st;
+    if (ch->pe != NULL) {
+        /* 1.0.0-beta2 (sa1_pose_edit.c, host deviation D-P1): the edited pose replaces the output, not interpolated */
+        *out = sa1pe_layer_render(ch->pe);
+        return SA1_OK;
+    }
     if (!(alpha == alpha))
         alpha = 1.0f;
     if (alpha < 0.0f)
@@ -3739,6 +3824,161 @@ sa1_status sa1_character_mesh_lerp(sa1_context *ctx, sa1_character_id id, float 
     s.ndraw = r->num_draws;
     return write_mesh_src(&s, mesh_out);
 }
+/* ------------------------------------------------------------------------- */
+/* The pose edit layer's view of a character (1.0.0-beta2, sa1_pose_edit.h)  */
+/* ------------------------------------------------------------------------- */
+
+sa1pe_layer **sa1pe_slot_of(const sa1_context *ctx, sa1_character_id id, uint32_t **rgen)
+{
+    sa1_char *ch = get_char(ctx, id);
+    if (rgen != NULL)
+        *rgen = ch != NULL ? &ch->rgen : NULL;
+    return ch != NULL ? &ch->pe : NULL;
+}
+
+/* what the CPU pose draws for the view (pose_eval_current's choice; the drawn step's row and frame when the world latched them) */
+static void pe_choice(const sa1_charset *cs, const sa1_char *ch, int drawn, int32_t *object, int32_t *motion, float *frame,
+                      float *lift)
+{
+    int32_t action = ch->inst.action;
+    *frame = ch->inst.frame;
+    if (drawn && ch->have_last && ch->last.valid && ch->last.drawn_valid && ch->last.drawn_frame_valid &&
+        sa1_finite(ch->last.drawn_frame)) {
+        action = (int32_t)ch->last.drawn_action;
+        *frame = ch->last.drawn_frame;
+    }
+    *object = cs->main_object;
+    *motion = -1;
+    *lift = 0.0f;
+    if (action >= 0 && (uint32_t)action < cs->num_actions && cs->actions[action].status == SA1_ACTION_OK) {
+        int32_t eff, arch;
+        *object = cs->actions[action].object;
+        *motion = cs->actions[action].motion;
+        (void)general_drawn(cs, ch, action, &eff, object, motion, lift, &arch);
+    }
+}
+
+sa1_status sa1pe_view_of(sa1_context *ctx, sa1_character_id id, sa1pe_view *v)
+{
+    sa1_char *ch = get_char(ctx, id);
+    const sa1_render *r = NULL;
+    const sa1_draw *dr;
+    uint32_t i, nd, nt = 0;
+    float lift;
+    sa1_status st;
+    memset(v, 0, sizeof *v);
+    if (!ch)
+        return SA1_ERR_NOT_FOUND;
+    v->cs = loaded_set(ctx, ch->inst.kind);
+    if (!v->cs)
+        return SA1_ERR_NOT_LOADED;
+    if (ch->pe != NULL)
+        return SA1_ERR_INVALID_ARGUMENT;        /* the caller keeps a layer that is on */
+    st = render_build(ctx, ch, 1.0f, &r);       /* the last pair as drawn (or the CPU pose); sets up rpose on that path */
+    if (st != SA1_OK)
+        return st;
+    v->base = r;
+    v->kind = ch->inst.kind;
+    v->create_flags = ch->create_flags;
+    v->has_world = ch->world != NULL;
+    v->cur = ch->rhave ? &ch->rb[ch->rcur] : NULL;
+    dr = v->cur ? v->cur->draws : ch->rpose.draws;
+    nd = v->cur ? v->cur->ndraw : ch->rpose.ndraw;
+    for (i = 0; i < nd; i++)
+        if (dr[i].prim == SA1_PRIM_TRIANGLES && dr[i].first + dr[i].count > nt)
+            nt = dr[i].first + dr[i].count;
+    v->base_src_tris = nt;
+    v->geom = &ch->inst.geom;
+    pe_choice(v->cs, ch, v->cur != NULL, &v->object, &v->motion, &v->frame, &lift);
+    if (ch->rhave) {
+        memcpy(v->root_pos, ch->rpos[ch->rcur], sizeof v->root_pos);
+        v->root_yaw = ch->ryaw[ch->rcur];
+    } else {
+        memcpy(v->root_pos, ch->inst.position, sizeof v->root_pos);
+        v->root_yaw = ch->inst.yaw;
+    }
+    memcpy(v->cpu_pos, ch->inst.position, sizeof v->cpu_pos);
+    v->cpu_yaw = ch->inst.yaw;
+    v->skin = ch->skin;
+    v->skin_flying = ch->skin != NULL && sa1k_flying(ch->skin);
+    v->slot = &ch->pe;
+    v->rgen = &ch->rgen;
+    v->cap = v->cur != NULL ? ch->cap : NULL;
+    return SA1_OK;
+}
+
+/* pose_eval_current's evaluation into another instance, of the view's object / motion / frame (render only) */
+sa1_status sa1pe_cpu_pose(sa1_context *ctx, sa1_character_id id, const sa1pe_view *v, sa1_instance *inst)
+{
+    sa1_char *ch = get_char(ctx, id);
+    const sa1_charset *cs, *ecs;
+    sa1_charset mcs;
+    int32_t object, motion, emot;
+    float frame, lift, eframe;
+    sa1_pose_override ov[3];
+    uint32_t nov = 0;
+    if (!ch)
+        return SA1_ERR_NOT_FOUND;
+    cs = loaded_set(ctx, ch->inst.kind);
+    if (!cs)
+        return SA1_ERR_NOT_LOADED;
+    pe_choice(cs, ch, v->cur != NULL, &object, &motion, &frame, &lift);
+    if (v->object != object)
+        lift = 0.0f;
+    ecs = cs;
+    emot = v->motion;
+    eframe = v->frame;
+#if !defined(SA1_NO_WORLD)
+    {
+        /* relaunch 2026-12-06 (b2-pose, MEASURED by pose_edit_test PE5's file played): while the world's emote draws a MOTION
+           step (a loaded animation file), the body it draws takes that motion at the queue head's frame, as pose_eval_current
+           shows a hidden pair (b2-p1's place): the frames of the nodes that draw nothing and the writer's locals come from the
+           file, not from the action under it. Only on the body that step draws; render only, no game state */
+        const sa1_motion *mv = NULL;
+        float mf = 0.0f;
+        if (ch->world != NULL && sa1mo_world_drawn(ctx, ch->world, &mv, &mf) && mv != NULL) {
+            int32_t eff, arch, mobj = cs->main_object, mmot = -1;
+            float mlift;
+            if (!(cs->num_actions > 0 && general_drawn(cs, ch, 0, &eff, &mobj, &mmot, &mlift, &arch)))
+                mobj = cs->main_object;
+            if (mobj == v->object && mobj >= 0 && (uint32_t)mobj < cs->objects.count &&
+                SA1_VEC(cs->objects, sa1_object)[mobj].num_nodes == mv->num_nodes) {
+                mcs = *cs;
+                mcs.motions.data = (void *)(uintptr_t)mv;
+                mcs.motions.count = 1;
+                mcs.motions.cap = 1;
+                mcs.motions.elem = (uint32_t)sizeof(sa1_motion);
+                ecs = &mcs;
+                emot = 0;
+                eframe = mf;
+                lift = 0.0f;
+            }
+        }
+    }
+#endif
+    inst->kind = ch->inst.kind;
+    memcpy(inst->position, v->cpu_pos, sizeof inst->position);
+    inst->yaw = v->cpu_yaw;
+    inst->action = ch->inst.action;
+    inst->frame = eframe;
+#if !defined(SA1_NO_WORLD)
+    if (ch->world != NULL && v->object == cs->main_object)
+        nov = look_overrides(cs, ch, v->object, ov);
+#endif
+    if (cs->has_physics) {
+        float up[3] = { 0.0f, 0.0f, 0.0f }, hup[3];
+        uint32_t k;
+        int32_t kind = ch->inst.kind;
+        up[1] = (kind == SA1_CHAR_TAILS || kind == SA1_CHAR_KNUCKLES || kind == SA1_CHAR_AMY)
+                    ? cs->physics.height * 0.5f : cs->physics.center_height;
+        up[1] += lift;
+        sa1_to_host_point(ctx, up, hup);
+        for (k = 0; k < 3; k++)
+            inst->position[k] += hup[k];
+    }
+    return sa1_pose_evaluate_ov(ctx, ecs, inst, v->object, emot, eframe, 0u, ov, nov);
+}
+
 /* ------------------------------------------------------------------------- */
 /* Events (design 7.4)                                                       */
 /* ------------------------------------------------------------------------- */

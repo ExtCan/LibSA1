@@ -15,6 +15,7 @@
 #include "sa1_question.h"   /* round 0.9.9 */
 #include "sa1_skin.h"       /* round 0.9.9f */
 #include "sa1_emote_ev.h"   /* round 100-EV: sa1ev_free */
+#include "sa1_motion.h"     /* libsa1 0.7: sa1mo_free */
 
 #include <stdio.h>
 
@@ -477,7 +478,8 @@ static void load_physics(sa1_charset *cs, const sa1_char_desc *cd, const sa1_vie
  * order (the stage start's list SA1_ADDR_PVM_COMMON, entry 0 first): OBJ_REGULAR, then EFF_REGULAR.
  *   OBJ_REGULAR (entry 0, texlist 0x8C19F530, 96 textures): the blob shadow's. The shadow texture setup 8C099500 sets
  *     the stage-start texlist B_8C79F0F0 (sa1_world_boot.c sa1g_boot_stage_texlist: OBJ_REGULAR) before every
- *     Character_Shadow_Blob, whose material is its texture 58 "shadow" (sadc docs/research/gsa1_060_shadow.md L2).
+ *     draw of the blob shadow (the model at 0x8C1ACA78), whose material is its texture 58 "shadow"
+ *     (sadc docs/research/gsa1_060_shadow.md L2).
  *   EFF_REGULAR (entry 1): the particle lists' texlists (sadc code_8C09E0B8.c: the dust, the water splash, sparks ...
  *     drawn by the particle manager 8C09DF64 with the game's sprite draw 8C09E778) are slices of its texname array.
  *   CON_REGULAR (entry 2, round 0.9.1; texlist 0x8C1C3310, 56 textures): the HUD's (the rings / time / lives digits and
@@ -820,6 +822,8 @@ void sa1_unload_disc(sa1_context *ctx)
     sa1q_free(ctx);
     sa1k_free(ctx);
     sa1ev_free(ctx);        /* round 100-EV: the cutscene animations' cache (src/sa1_emote_ev.c) */
+    sa1el_free(ctx);        /* 1.0.0-beta2: the cutscene lines' cache (src/sa1_emote_lines.c) */
+    sa1mo_free(ctx);        /* libsa1 0.7: the loaded motions (src/sa1_motion.c); every world went with the characters above */
     ctx->files.count = 0;
     ctx->num_image_names = 0;
     ctx->disc_loaded = 0;

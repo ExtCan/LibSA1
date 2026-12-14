@@ -519,14 +519,27 @@ static const char *const cap_object_name[] = { "objexec_RING", "objexec_O_GRING"
                                                "objexec_O_ITEMBOX", "objexec_O_ItemBoxAir" };
 #define CAP_OBJECT_EXECS (sizeof cap_object_exec / sizeof cap_object_exec[0])
 
+/* 1.0.0-beta2 (SA1_API_SET_CATALOGUE; gsa1_100_plan.md 3.2's row "src/sa1_capture.c cap_object_exec": every new exec and its
+ * child tasks, the list generated from the catalogue): besides the five above, every exec of the catalogue's rows that this
+ * library runs (sa1set_type.execs, src/sa1_set.c: the list exec, what it turns into, its elemental tasks; children run by their
+ * parent through 8C098E98 carry the parent's exec). A row the library does not run yet (lib 0) adds nothing, so no draw of a
+ * world without those types changes (S-GOLD) */
 int sa1_capture_object_exec(uint32_t exec)
 {
-    uint32_t i;
-    if ((exec & 0x1FFFFFFFu) == 0)
+    uint32_t i, t, e = exec & 0x1FFFFFFFu;
+    if (e == 0)
         return 0;
     for (i = 0; i < CAP_OBJECT_EXECS; i++)
-        if ((exec & 0x1FFFFFFFu) == (cap_object_exec[i] & 0x1FFFFFFFu))
+        if (e == (cap_object_exec[i] & 0x1FFFFFFFu))
             return 1;
+    for (t = 5u; t <= SA1SET_NTYPES; t++) {
+        const sa1set_type *ty = sa1set_type_of(t);
+        if (ty == NULL || !ty->lib)
+            continue;
+        for (i = 0; i < SA1SET_MAX_EXECS && ty->execs[i] != 0; i++)
+            if (e == (ty->execs[i] & 0x1FFFFFFFu))
+                return 1;
+    }
     return 0;
 }
 

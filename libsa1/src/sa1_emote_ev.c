@@ -94,6 +94,10 @@ uint32_t sa1ev_body(int32_t kind, uint32_t object)
         return object == 0 ? 0x8C42CC34u : 0u;
     case SA1_CHAR_BIG:
         return object == 0 ? 0x8C52F298u : 0u;
+    case SA1_CHAR_EGGMAN:       /* round 1.0.0-beta2 step E (b2-gen's note ho-b2-gen-emote; tools/gen_emote_events.py CHARS) */
+        return object == 0 ? 0x8C57A6BCu : 0u;
+    case SA1_CHAR_TIKAL:        /* her body in TIKAL_PROG */
+        return object == 0 ? 0x0CB09818u : 0u;
     default:
         return 0u;
     }
@@ -113,6 +117,10 @@ static uint32_t ev_body_nodes(int32_t kind)
         return 78u;
     case SA1_CHAR_GAMMA:
         return 77u;
+    case SA1_CHAR_EGGMAN:       /* round 1.0.0-beta2 step E (b2-gen's note ho-b2-gen-emote) */
+        return 24u;
+    case SA1_CHAR_TIKAL:
+        return 103u;            /* her tree's nodes (PL_ACTION.objnum 102 is the welds' count, emotes_ev.md 16.2.2) */
     default:
         return 0u;
     }

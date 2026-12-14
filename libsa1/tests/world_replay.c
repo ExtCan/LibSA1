@@ -137,7 +137,13 @@ typedef struct wr_obj {
     uint32_t nrecs;
     sa1_trace_obj_header h;
     sa1_trace_obj_task_ext ext[SA1_TOBJ_MAX_TASKS];     /* round 0.9.2: version 2's task fields (version 1: zero) */
-    uint32_t hsize;                 /* the file's header size: sizeof h (version 1) or sizeof(sa1_trace_obj_header_v2) */
+#ifdef SA1_TRACE_EXT_OBJ_VERSION3
+    /* 1.0.0-beta2 (R0's harness patch, its reader half: sadc harness/src/sa1_trace_ext.h version 3): the header's tail
+       after version 2's, kept whole for the written sidecar: the tasks' X and Z words (SA1_TOBJ_T_ANG) and the pokes */
+    sa1_trace_obj_header_v3 h3;     /* only its fields after v2 are used (zero for versions 1 and 2) */
+#endif
+    uint32_t hsize;                 /* the file's header size: sizeof h (version 1), sizeof(sa1_trace_obj_header_v2) or,
+                                       1.0.0-beta2, sizeof(sa1_trace_obj_header_v3) */
     sa1_trace_obj_rec *r;
     sa1_trace_obj_rec_ext *rx;      /* round 0.9.2: version 2's per-record OBJ_CONDITION words (NULL: version 1) */
     uint32_t n;
@@ -187,15 +193,24 @@ static void wr_obj_load(const char *path, const wr_trace *t)
     memcpy(&o->h, b, sizeof o->h);
     memset(o->ext, 0, sizeof o->ext);
     /* version 1 (280-byte header) or, round 0.9.2, version 2: the v1 header, then the tasks' scale / OBJ_CONDITION
-       (sadc harness/src/sa1_trace_ext.h sa1_trace_obj_header_v2; `trace --create-task .../SX,SY,SZ+ocp`) */
+       (sadc harness/src/sa1_trace_ext.h sa1_trace_obj_header_v2; `trace --create-task .../SX,SY,SZ+ocp`); 1.0.0-beta2,
+       version 3: the version-2 header (and records), then the tasks' X and Z words and the pokes
+       (sa1_trace_obj_header_v3; `trace --create-task ...@X,Y,Z,ANGX,ANGY,ANGZ`, `--poke8`) */
     v2 = o->h.x.version == SA1_TRACE_EXT_OBJ_VERSION2;
     o->hsize = v2 ? (uint32_t)sizeof(sa1_trace_obj_header_v2) : (uint32_t)sizeof o->h;
+#ifdef SA1_TRACE_EXT_OBJ_VERSION3
+    memset(&o->h3, 0, sizeof o->h3);
+    if (o->h.x.version == SA1_TRACE_EXT_OBJ_VERSION3) {
+        v2 = 1;                     /* version-2 records and task fields */
+        o->hsize = (uint32_t)sizeof(sa1_trace_obj_header_v3);
+    }
+#endif
     rsz = v2 ? sizeof(sa1_trace_obj_rec_v2) : sizeof(sa1_trace_obj_rec);
     if (memcmp(o->h.x.magic, SA1_TRACE_EXT_MAGIC_OBJ, 8) != 0
         || (o->h.x.version != SA1_TRACE_EXT_OBJ_VERSION && !v2)
         || o->h.x.header_size != o->hsize || o->h.x.record_size != rsz
         || n < o->hsize + (size_t)o->h.x.count * rsz) {
-        printf("    %s: not a version-%d / %d host-object sidecar (ignored)\n", p, SA1_TRACE_EXT_OBJ_VERSION,
+        printf("    %s: not a version-%d / %d / 3 host-object sidecar (ignored)\n", p, SA1_TRACE_EXT_OBJ_VERSION,
                SA1_TRACE_EXT_OBJ_VERSION2);
         free(b);
         return;
@@ -203,6 +218,16 @@ static void wr_obj_load(const char *path, const wr_trace *t)
     if (v2) {
         memcpy(o->ext, b + offsetof(sa1_trace_obj_header_v2, task_ext), sizeof o->ext);
     }
+#ifdef SA1_TRACE_EXT_OBJ_VERSION3
+    if (o->hsize == sizeof(sa1_trace_obj_header_v3)) {
+        memcpy(&o->h3, b, sizeof o->h3);
+        if (o->h3.npokes != 0) {
+            /* `--poke8` writes bytes after the game init and the character, before the stage load (the emerald hunt's
+               references): a point this replay has no hook at. None of OBJ100's references has one (MEASURED) */
+            printf("    %s: %u poke(s) of a version-3 sidecar are not replayed\n", p, (unsigned)o->h3.npokes);
+        }
+    }
+#endif
     o->n = o->h.x.count;
     o->r = (sa1_trace_obj_rec *)malloc((size_t)o->n * sizeof *o->r + 1u);
     o->rx = v2 ? (sa1_trace_obj_rec_ext *)calloc((size_t)o->n + 1u, sizeof *o->rx) : NULL;
@@ -263,6 +288,14 @@ static void wr_obj_task_cb(sa1g_world *w, void *user)
             sa1g_world_wr32(w, twp + 0x20u + 4u * k, v);
         }
         sa1g_world_wr32(w, twp + 0x18u, t->angy);
+#ifdef SA1_TRACE_EXT_OBJ_VERSION3
+        /* 1.0.0-beta2 (version 3, sadc harness/src/t_sim.c create_task_now): @X,Y,Z,ANGX,ANGY,ANGZ also writes ang.x
+           (+0x14) and ang.z (+0x1C), as the SET spawner copies an entry's three rotation words */
+        if (x->flags & SA1_TOBJ_T_ANG) {
+            sa1g_world_wr32(w, twp + 0x14u, wr_run.o->h3.task_ang[idx].angx);
+            sa1g_world_wr32(w, twp + 0x1Cu, wr_run.o->h3.task_ang[idx].angz);
+        }
+#endif
     }
     /* round 0.9.2 (sidecar version 2, sadc harness/src/t_sim.c lpt_hook): the task's scale, and an OBJ_CONDITION in the
        harness's slot of B_8C79A3E0 as the SET spawner 8C091380 writes it: scCount 1, scUserFlag 0, ssCondition 0x8001,
@@ -567,6 +600,15 @@ static void wr_obj_collect(const sa1g_world *cw, const sa1_trace_rec *in)
             memcpy(e->pos, we[k].position, sizeof e->pos);
         }
     } while (n == 16);
+    if (!(wr_run.o->h.x.flags & SA1_TOBJ_H_HOSTOBJ)) {
+        /* 1.0.0-beta2 (OBJ100): a reference recorded without the host-object layer (`trace --create-task` alone, no
+           --hostobj: sadc harness/src/ho_oracle.c collects events only with the layer, g_ready) never holds an event, so
+           the run's record holds none either (the queues were drained above): e.g. LIB's DEATH (cause ZONE) of a Knuckles
+           a spring threw over the edge, which the oracle had no layer to report */
+        m.nevents = 0;
+        m.events_lost = 0;
+        memset(m.ev, 0, sizeof m.ev);
+    }
     memset(&held, 0, sizeof held);
     held.struct_size = sizeof held;
     sa1_character_held(wr_run.ctx, wr_run.id, &held);
@@ -726,8 +768,15 @@ static void wr_obj_write(const char *path, const sa1_trace_header *ref, uint32_t
     if (b == NULL) {
         return;
     }
+#ifdef SA1_TRACE_EXT_OBJ_VERSION3
+    if (wr_run.o->hsize == sizeof(sa1_trace_obj_header_v3)) {
+        /* version 3: the reference's whole tail after version 2's (the X and Z words, the pokes) */
+        memcpy(b + sizeof(sa1_trace_obj_header_v2), (const unsigned char *)&wr_run.o->h3 + sizeof(sa1_trace_obj_header_v2),
+               sizeof(sa1_trace_obj_header_v3) - sizeof(sa1_trace_obj_header_v2));
+    }
+#endif
     memcpy(b, &h, sizeof h);
-    if (wr_run.o->hsize == sizeof(sa1_trace_obj_header_v2)) {
+    if (wr_run.o->hsize >= sizeof(sa1_trace_obj_header_v2)) {
         memcpy(b + offsetof(sa1_trace_obj_header_v2, task_ext), wr_run.o->ext, sizeof wr_run.o->ext);
     }
     for (k = 0; k < n; k++) {

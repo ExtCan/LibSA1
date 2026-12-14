@@ -144,4 +144,9 @@ uint32_t sa1k_test_glow_bytes(const sa1k_char *sc);
 /* the sa1_frontend's state (NULL: no skin), for the same */
 sa1k_char *sa1fe_test_skin(const sa1_frontend *fe);
 
+/* 1.0.0-beta2 (lane b2-1c-lib, plan100b2/1c D-1c-6): the file skin a loaded state holds (sa1_skin_file.h), NULL: a disc skin (or q NULL). For sa1_character.c's create
+   rule after sa1k_load (b2-1c-super: a file skin turns Super only with a kept SUPER_BODY, the owner's answer 39) */
+struct sk_file;
+const struct sk_file *sa1k_state_file(const struct sa1k_state *q);
+
 #endif /* SA1_SKIN_H */

@@ -9,8 +9,8 @@
  * EV_SetMotion's 8C04B528 append {loop bit, blend frames, NJS_ACTION, texlist, speed} (one CAlloc(1, 0x18) each),
  * EV_ClrAction's body 8C04B48C frees the queue and the blend source; each character's own display draws the queue head
  * with 8C04B57C (the welds by 8C04BF00) instead of its gameplay action while the queue is not empty. The precedent is
- * the game's own cutscenes: EV001B (asm/overlays/ev001b, 0CB800A0-0CB80142) clears the queue and queues
- * SonicActionList_002_action at 0.5 frames per call, looped; 171 of the 207 event overlays import EV_SetAction. The
+ * the game's own cutscenes: EV001B (asm/overlays/ev001b, 0CB800A0-0CB80142) clears the queue and queues Sonic's action of row
+ * 2 (the NJS_ACTION at 8C24BB88) at 0.5 frames per call, looped; 171 of the 207 event overlays import EV_SetAction. The
  * event-library wrappers 8C04A120 / 8C04A142 / 8C04A168 (asm, `if (tp)` + `tp->twp`) are not used: libsa1 calls the C
  * bodies they jump to.
  *
@@ -136,6 +136,24 @@
  * frame); src/sa1_character.c adds it to the body's draws when SA1_COPT_EMOTE_LIFT is on. A world without an EVENT emote
  * never makes the slabs; the reference worlds never call any of it.
  *
+ * THE LONGER QUEUE (libsa1 0.7, SA1_API_EMOTE_EX; sadc docs/research/gsa1_100_photo.md 8.1, 10; gsa1_100_master.md D5; lane
+ * b2-p1 of gsa1_100_b2.md 4.2). Both API calls latch one internal request (sa1em_req, src/sa1_emote.h): sa1_character_emote's 8
+ * items (each step's link -1: the request's) and sa1_character_emote_ex's 32 steps. A step's link is the bridge into its first
+ * entry (THE BRIDGES: `link` pairs; 0 the plain pop); a CHAIN's later entries and the way back take the request's. A MOTION
+ * step (a loaded motion, src/sa1_motion.c) is played as an extra: 8C04B528 with the kind's main body (kind 8 and Sonic's
+ * General form: the Super body with the SUPERSONIC texlist, as kind 8's rows), its copy in the world's animation block
+ * (src/world/sa1_world_motion.c), at motion_fps / 60 of the file's frames per 60 Hz step times the step's speed (with the
+ * rows' rate: 2 once a pair, 1 twice a pair). Every EVENT and MOTION copy of the longer queue goes into that one block (master
+ * D5: one way into a world, sized for 32 steps); sa1_character_emote's EVENT items keep R1's two slabs (unchanged: T1-T9).
+ * The latch drops the copies no emote needs (sa1mo_world_keep: the running emote's and the new request's stay) and the block
+ * empties at a pair start that finds no emote and nothing latched. SA1_EMOTE_APPEND: the request is latched as an append; at
+ * the pair start its entries go behind the running plan (the groups already played leave the table: their queue nodes are
+ * gone), the running last entry stops looping (its own queue node's loop bit, as HOLD writes it) or is let go if held (its
+ * speed back, state PLAYING), and the plan's end (HOLD, NO_TRAIL, CHAIN) becomes the appended request's; the first appended
+ * entry bridges at least 1 pair. An append whose emote has ended meanwhile starts as an emote of its own. Step E (emotes_ev.md
+ * 16.2.2): Eggman's and Tikal's queue moves twice a pair (em_gated 0 for kinds 1 and 4); src/sa1_emote.c offers their emotes
+ * behind the step-E gate. Nothing of it runs in a world that never gets an emote call.
+ *
  * DEFERRED (faces_wheel_plan.md 4.8): the render hint and the CPU pose of a hidden pair read the gameplay action, not
  * the queue head (measured mid-pair deviation while emoting <= 0.81 against the gameplay's own 1.20; a later round
  * extends sa1_character.c's hint helper). UNVERIFIED: whether Big's rod shows in his fishing rows (the body's triangle
@@ -146,6 +164,7 @@
 #include "sa1_api_world.h"
 #include "sa1_emote.h"
 #include "sa1_emote_ev.h"           /* round 100-EV: the cutscene animations (sa1ev_entry_of, sa1ev_body) */
+#include "sa1_motion.h"             /* libsa1 0.7: the animation block (sa1mo_world_*), the loaded motions' views */
 
 #include <stddef.h>
 #include <stdio.h>
@@ -190,7 +209,7 @@
 #define EM_FLAG_HOLD        0x0800u
 
 #define EM_MAGIC            0x45544F4Du     /* "MOTE" */
-#define EM_MAX_ENTRIES      48u             /* 8 items, CHAIN, the stand */
+#define EM_MAX_ENTRIES      160u            /* libsa1 0.7: 32 steps, their CHAINs, the stand ("the emote is too long" past it) */
 #define EM_CHAIN_MAX        16u
 #define EM_ENTRY_HEAP       48u             /* game heap bytes per queue entry: CAlloc(1, 0x18) + the allocator's header */
 #define EM_HEADROOM         4096u           /* review R.7 */
@@ -238,13 +257,17 @@ typedef struct em_entry {
     uint32_t hold;              /* 1: SA1_EMOTE_HOLD's entry (the emote's last, a once entry): held on its last frame */
     uint32_t node;              /* guest address of its queue entry once queued (0: not queued) */
     float lift;                 /* round 100-EV: an EVENT entry's lift (SA1 units, the table's); 0 for the others */
+    /* libsa1 0.7 (THE LONGER QUEUE) */
+    uint32_t blink;             /* the bridge into it, pairs (0: the plain pop) */
+    uint32_t key;               /* its copy's key in the animation block (0: none: a row, an extra, a slab copy) */
+    uint32_t mid;               /* a MOTION entry's sa1_motion_id, 0 for the others */
 } em_entry;
 
 typedef struct em_state {
     uint32_t magic, self;
     /* the latch (written by the API side between ticks; applied at the next pair start) */
     uint32_t req_start, req_early;  /* req_early: asked before the world's first pair (it waits while he settles) */
-    sa1_emote req;
+    sa1em_req req;              /* libsa1 0.7: the internal request (sa1_emote's 8 items or sa1_emote_ex's 32 steps) */
     uint32_t req_stop, req_how;
     /* the running emote */
     uint32_t state;             /* SA1_EMOTE_STATE_* */
@@ -289,9 +312,19 @@ typedef struct em_state {
     uint32_t slab[2];           /* guest, 0: not made */
     uint32_t run_slab;          /* the running emote's slab, 2: it holds no copy */
     uint32_t req_slab, req_has_ev;
-    uint32_t req_ev[SA1_EMOTE_MAX_ITEMS];   /* the latched items' motions (guest, in req_slab); 0: not an EVENT item */
+    uint32_t req_ev[SA1EM_MAX_STEPS];   /* the latched steps' motions (guest: in req_slab, or in the animation block); 0: none */
     float br_lift_from, br_lift_to; /* the lift at the two ends of the bridge in the queue */
     uint32_t ev_copies, ev_bytes;   /* motions copied into a slab, their bytes */
+    /* libsa1 0.7 (THE LONGER QUEUE): the latched request's MOTION numbers and block, the latched append, the counters, the
+       plan's scratch (not on the world's stack) */
+    sa1em_mstep req_mst[SA1EM_MAX_STEPS];
+    uint32_t req_block;         /* 1: the latched request's copies are in the animation block (sa1em_world_latch_ex) */
+    uint32_t req_append;
+    sa1em_req app;
+    uint32_t app_ev[SA1EM_MAX_STEPS];
+    sa1em_mstep app_mst[SA1EM_MAX_STEPS];
+    uint32_t appends, appends_refused, motion_entries;
+    em_entry plan[EM_MAX_ENTRIES];
 } em_state;
 
 /* ---- guest memory: the arena and the allocated part of segment 0x18 (GT, GA and their actions live there) ----------- */
@@ -559,7 +592,9 @@ static int em_loop_mode(int32_t mtnmode)
 
 static int em_gated(int32_t kind)
 {
-    return kind != SA1_CHAR_AMY && kind != SA1_CHAR_GAMMA;
+    /* libsa1 0.7, step E (emotes_ev.md 16.2.2): Eggman's and Tikal's displays draw the queue on every step (called from their
+       exec, no visibility test), so their queue moves twice a pair, as Amy's and E-102's */
+    return kind != SA1_CHAR_AMY && kind != SA1_CHAR_GAMMA && kind != SA1_CHAR_EGGMAN && kind != SA1_CHAR_TIKAL;
 }
 
 /* frames per 60 Hz step of a row (emote_wheel_lib.md 4.3, the TSVs' ev_speed) */
@@ -584,8 +619,39 @@ typedef struct em_plan_ctx {
     int lift_missing;
     int back;                   /* the bridge back after its last entry */
     const uint32_t *ev_mot;     /* round 100-EV: the latched items' motions in the slab (NULL: a check, no copy yet) */
+    /* libsa1 0.7 (THE LONGER QUEUE) */
+    const sa1em_mstep *mst;     /* MOTION steps' parts and frames (NULL: none) */
+    int block;                  /* the request's copies are in the animation block: its EVENT entries carry their keys */
+    int append;                 /* behind the running emote: its first entry bridges at least 1 pair */
+    uint32_t prev_obj;          /* APPEND: the running last entry's object (the "another body" rule) */
     char why[SA1EM_WHY_MAX];
 } em_plan_ctx;
+
+/* (defined with the bridges, below) */
+static int em_same_tree(const sa1g_world *w, uint32_t a, uint32_t b);
+static uint32_t em_tree_count(const sa1g_world *w, uint32_t obj);
+
+/* the drawn object of an entry */
+static uint32_t em_entry_obj(const sa1g_world *w, const em_entry *x)
+{
+    return x->how == EM_HOW_MOTION ? x->object : em_rd32(w, x->action);
+}
+
+/* libsa1 0.7 (THE LONGER QUEUE): the body a MOTION step plays on in this world: the kind's main body, the Super body for kind 8
+   and Sonic's General form (with the SUPERSONIC texlist, as kind 8's rows); 0: none */
+static uint32_t em_motion_body(const em_plan_ctx *c, uint32_t *texlist)
+{
+    uint32_t body;
+    *texlist = 0;
+    if (c->p->kind == SA1_CHAR_SUPER_SONIC || (c->p->kind == SA1_CHAR_SONIC && c->p->form == SA1_EMOTE_FORM_SUPER)) {
+        const sa1_char_desc *s = sa1_manifest_char(SA1_CHAR_SUPER_SONIC);
+        body = s != NULL ? s->main_object : 0u;
+        *texlist = EM_TEXLIST_SUPER;
+    } else {
+        body = c->desc != NULL ? c->desc->main_object : 0u;
+    }
+    return em_valid(c->w, body) ? body : 0u;
+}
 
 static void em_why(em_plan_ctx *c, const char *what, uint32_t index, const char *name)
 {
@@ -670,9 +736,9 @@ static int em_row_entry(em_plan_ctx *c, uint32_t row, float mult, em_entry *x)
 }
 
 /* the entries of an emote in this world (0: refused, c->why says why) */
-static int em_plan(em_plan_ctx *c, const sa1_emote *e, em_entry *out, uint32_t *n_out, uint32_t *link_out)
+static int em_plan(em_plan_ctx *c, const sa1em_req *e, em_entry *out, uint32_t *n_out, uint32_t *link_out)
 {
-    uint32_t i, n = 0, j, link;
+    uint32_t i, n = 0, j, link, prev_obj = c->prev_obj;
     int last_loops = 0;
     c->desc = sa1_manifest_char(c->p->kind);
     c->num_actions = c->desc != NULL ? c->desc->num_actions : 0u;
@@ -681,13 +747,54 @@ static int em_plan(em_plan_ctx *c, const sa1_emote *e, em_entry *out, uint32_t *
     c->why[0] = 0;
     link = e->link < 0 ? EM_LINK_DEFAULT : (uint32_t)(e->link > EM_LINK_MAX ? EM_LINK_MAX : e->link);
     for (i = 0; i < e->count; i++) {
-        const sa1_emote_item *it = &e->items[i];
+        const sa1em_step *it = &e->s[i];
         float mult = it->speed > 0.0f ? it->speed : 1.0f;
         int last_item = i + 1u == e->count;
-        uint32_t pos = 0;
+        uint32_t pos = 0, first = n;
+        uint32_t blink = it->link < 0 ? link : (uint32_t)(it->link > EM_LINK_MAX ? EM_LINK_MAX : it->link);
         const sa1em_entry *ce;
         em_entry x;
-        if (it->source == SA1_EMOTE_EVENT) {
+        if (it->source == SA1EM_SRC_MOTION) {
+            /* libsa1 0.7 (THE LONGER QUEUE): a loaded motion, its copy in the animation block (sa1em_world_latch_ex):
+               EV_SetMotion's body with the kind's main body, as an extra */
+            const sa1em_mstep *ms = c->mst != NULL ? &c->mst[i] : NULL;
+            uint32_t tl = 0, mbody = em_motion_body(c, &tl), mot = c->ev_mot != NULL ? c->ev_mot[i] : 0u, nodes;
+            float fps = e->motion_fps > 0.0f ? e->motion_fps : 60.0f;
+            if (mbody == 0u) {
+                snprintf(c->why, sizeof c->why, "animation files do not play on this body");
+                return 0;
+            }
+            nodes = em_tree_count(c->w, mbody);
+            if (ms != NULL && ms->parts != 0u && nodes != ms->parts) {
+                snprintf(c->why, sizeof c->why, "animation file: made for a model with %u parts; this body has %u",
+                         (unsigned)ms->parts, (unsigned)nodes);
+                return 0;
+            }
+            if (c->ev_mot != NULL &&
+                (!em_valid(c->w, mot) || (ms != NULL && ms->frames != 0u && em_rd32(c->w, mot + EM_MOT_NBFRAME) != ms->frames))) {
+                snprintf(c->why, sizeof c->why, "animation file %u is not in the world", (unsigned)it->index);
+                return 0;
+            }
+            if (n >= EM_MAX_ENTRIES - 1u) {
+                snprintf(c->why, sizeof c->why, "the emote is too long");
+                return 0;
+            }
+            memset(&x, 0, sizeof x);
+            x.how = EM_HOW_MOTION;
+            x.object = mbody;
+            x.motion = mot;
+            x.texlist = tl;
+            x.obj_key = em_key(mbody);
+            x.speed = fps / 60.0f * c->rate * mult;
+            x.row = -1;
+            x.extra = -1;
+            x.item = (int32_t)i;
+            x.mid = it->index;
+            x.key = it->index;
+            last_loops = last_item && it->play == SA1_EMOTE_PLAY_LOOP;
+            x.loop = (uint32_t)last_loops;
+            out[n++] = x;
+        } else if (it->source == SA1_EMOTE_EVENT) {
             /* round 100-EV: a cutscene animation, its motion copied into the slab by the latch (sa1em_world_latch_ev):
                EV_SetMotion's body with the kind's body (Tails' flight body for four), as an extra (the file comment) */
             const sa1ev_entry *ev = c->p->form == SA1_EMOTE_FORM_NORMAL ? sa1ev_entry_of(c->p->kind, it->index) : NULL;
@@ -713,21 +820,17 @@ static int em_plan(em_plan_ctx *c, const sa1_emote *e, em_entry *out, uint32_t *
             x.extra = -1;
             x.item = (int32_t)i;
             x.lift = ev->lift;
+            x.key = c->block ? SA1MO_KEY_EVENT(c->p->kind, it->index) : 0u;    /* libsa1 0.7: its copy in the animation block */
             last_loops = last_item && (it->play == SA1_EMOTE_PLAY_LOOP || (it->play == SA1_EMOTE_PLAY_DEFAULT && ev->loop));
             x.loop = (uint32_t)last_loops;
             out[n++] = x;
-            continue;
-        }
-        ce = sa1em_find(c->list, it->source, it->index, &pos);
-        if (ce == NULL) {
+        } else if ((ce = sa1em_find(c->list, it->source, it->index, &pos)) == NULL) {
             em_why(c, it->source == SA1_EMOTE_EXTRA ? "extra" : "row", it->index, NULL);
             return 0;
-        }
-        if (n >= EM_MAX_ENTRIES - 1u) {
+        } else if (n >= EM_MAX_ENTRIES - 1u) {
             snprintf(c->why, sizeof c->why, "the emote is too long");
             return 0;
-        }
-        if (it->source == SA1_EMOTE_EXTRA) {
+        } else if (it->source == SA1_EMOTE_EXTRA) {
             const sa1_char_desc *d = c->desc;
             uint32_t body = d != NULL ? d->main_object : 0u, mot = ce->motion;
             if (!em_valid(c->w, body) || !em_valid(c->w, mot) || em_rd16(c->w, mot + 4u) == 0u) {
@@ -747,14 +850,11 @@ static int em_plan(em_plan_ctx *c, const sa1_emote *e, em_entry *out, uint32_t *
             last_loops = last_item && (it->play == SA1_EMOTE_PLAY_LOOP || (it->play == SA1_EMOTE_PLAY_DEFAULT && (ce->flags & SA1EM_F_LOOP)));
             x.loop = (uint32_t)last_loops;
             out[n++] = x;
-            continue;
-        }
-        if (!em_row_entry(c, it->index, mult, &x)) {
+        } else if (!em_row_entry(c, it->index, mult, &x)) {
             em_why(c, "row", it->index, ce->name);
             return 0;
-        }
-        x.item = (int32_t)i;
-        {
+        } else {
+            x.item = (int32_t)i;
             int loops = it->play == SA1_EMOTE_PLAY_LOOP ? 1 : it->play == SA1_EMOTE_PLAY_ONCE ? 0 : (int)x.loop;
             x.loop = (uint32_t)(last_item && loops);
             out[n++] = x;
@@ -788,6 +888,19 @@ static int em_plan(em_plan_ctx *c, const sa1_emote *e, em_entry *out, uint32_t *
                     cur = nxt;
                 }
             }
+        }
+        /* libsa1 0.7 (THE LONGER QUEUE): the step's own bridge into its first entry (an appended first step: at least 1 pair);
+           a CHAIN's later entries take the request's. A blend of 1 or more into another body is refused */
+        if (n > first) {
+            out[first].blink = (c->append && i == 0u && blink == 0u) ? 1u : blink;
+            for (j = first + 1u; j < n; j++) {
+                out[j].blink = link;
+            }
+            if (it->link > 0 && prev_obj != 0u && !em_same_tree(c->w, prev_obj, em_entry_obj(c->w, &out[first]))) {
+                snprintf(c->why, sizeof c->why, "step %u: another body (a blend needs the same body: link 0)", (unsigned)i);
+                return 0;
+            }
+            prev_obj = em_entry_obj(c->w, &out[n - 1u]);
         }
     }
     if (!last_loops && (e->flags & SA1_EMOTE_HOLD) && n > 0) {
@@ -924,6 +1037,7 @@ static void em_queue_group(sa1g_world *w, em_state *S, const em_player *p, uint3
         if (S->e[j].group == g) {
             em_push(S, p->twp, &S->e[j]);
             S->e[j].node = em_queue_last(w, p->ewp);
+            S->motion_entries += S->e[j].mid != 0u;     /* libsa1 0.7: a MOTION entry queued */
         }
     }
     S->group = g;
@@ -1009,6 +1123,22 @@ static int em_tree_of(const sa1g_world *w, uint32_t obj, em_tree *t)
 {
     t->n = 0;
     return em_tree_walk(w, obj, t, 0u) && t->n > 0;
+}
+
+/* libsa1 0.7 (THE LONGER QUEUE): one object or two of the same tree (the bridge's own rule); a tree's node count (0: none) */
+static int em_same_tree(const sa1g_world *w, uint32_t a, uint32_t b)
+{
+    em_tree ta, tb;
+    if (em_key(a) == em_key(b)) {
+        return 1;
+    }
+    return em_tree_of(w, a, &ta) && em_tree_of(w, b, &tb) && ta.n == tb.n && memcmp(ta.shape, tb.shape, ta.n) == 0;
+}
+
+static uint32_t em_tree_count(const sa1g_world *w, uint32_t obj)
+{
+    em_tree t;
+    return em_tree_of(w, obj, &t) ? t.n : 0u;
 }
 
 /* a motion's channels: NJS_MDATAn is n pointers, then n counts */
@@ -1327,7 +1457,8 @@ static void em_bridge_write(sa1g_world *w, const em_state *S, float f3c)
 }
 
 /* makes the bridge from one pose to another and fills its queue entry; 0: no bridge (no block, trees that differ, the heap): the transition is the plain pop */
-static int em_bridge_make(sa1g_world *w, em_state *S, const em_pose *from, const em_pose *to, uint32_t texlist, em_entry *x)
+static int em_bridge_make(sa1g_world *w, em_state *S, const em_pose *from, const em_pose *to, uint32_t texlist, uint32_t link,
+                          em_entry *x)
 {
     em_tree *a, *b;
     uint32_t i, t7 = (3u << 16) | 7u;
@@ -1337,7 +1468,7 @@ static int em_bridge_make(sa1g_world *w, em_state *S, const em_pose *from, const
     em_tree ta, tb;
     a = &ta;
     b = &tb;
-    if (S->bridge == 0 || S->link == 0u || !em_tree_of(w, from->obj, a) || !em_tree_of(w, to->obj, b) || a->n != b->n || memcmp(a->shape, b->shape, a->n) != 0) {
+    if (S->bridge == 0 || link == 0u || !em_tree_of(w, from->obj, a) || !em_tree_of(w, to->obj, b) || a->n != b->n || memcmp(a->shape, b->shape, a->n) != 0) {
         return 0;
     }
     if (!em_heap_ok(w, 1u, &S->heap_largest)) {
@@ -1373,7 +1504,7 @@ static int em_bridge_make(sa1g_world *w, em_state *S, const em_pose *from, const
     x->action = S->bridge + EM_BR_ACTION;
     x->texlist = texlist;
     x->obj_key = em_key(to->obj);
-    x->speed = S->rate / (2.0f * (float)S->link);
+    x->speed = S->rate / (2.0f * (float)link);      /* libsa1 0.7: the step's own bridge (the way back: the request's) */
     x->row = -1;
     x->extra = -1;
     S->br_obj = to->obj;
@@ -1427,7 +1558,8 @@ static void em_begin_group(sa1g_world *w, em_state *S, const em_player *p, uint3
             em_entry x;
             S->br_lift_from = from_lift;
             S->br_lift_to = S->e[j].lift;
-            if (from != NULL && em_entry_pose(w, &S->e[j], &to) && em_bridge_make(w, S, from, &to, S->e[j].texlist, &x)) {
+            if (from != NULL && em_entry_pose(w, &S->e[j], &to) &&
+                em_bridge_make(w, S, from, &to, S->e[j].texlist, S->e[j].blink, &x)) {
                 em_bridge_queue(w, S, p, &x);
                 S->group = g;
                 S->in_bridge = 1;
@@ -1448,7 +1580,7 @@ static int em_begin_back(sa1g_world *w, em_state *S, const em_player *p, const e
     float lf = em_lift_now(w, S, p);    /* round 100-EV: before the bridge replaces what is drawn */
     S->br_lift_from = lf;
     S->br_lift_to = 0.0f;
-    if (p->jvmode != 1u || !em_gameplay_pose(w, p, &to) || !em_bridge_make(w, S, from, &to, 0u, &x)) {
+    if (p->jvmode != 1u || !em_gameplay_pose(w, p, &to) || !em_bridge_make(w, S, from, &to, 0u, S->link, &x)) {
         return 0;
     }
     em_bridge_queue(w, S, p, &x);
@@ -1568,6 +1700,74 @@ static void em_stop_blend(sa1g_world *w, em_state *S, const em_player *p)
     S->ends++;
 }
 
+/* libsa1 0.7 (THE LONGER QUEUE, SA1_EMOTE_APPEND; the file comment): at a pair start, the latched append's entries behind the
+   running plan */
+static void em_append(sa1g_world *w, em_state *S, const em_player *p)
+{
+    em_plan_ctx c;
+    uint32_t n = 0, link = 0, g0 = S->group, j, k = 0;
+    memset(&c, 0, sizeof c);
+    c.w = w;
+    c.p = p;
+    c.list = sa1em_list_of(p->kind, p->form);
+    c.ev_mot = S->app_ev;
+    c.mst = S->app_mst;
+    c.block = 1;
+    c.append = 1;
+    c.prev_obj = S->n > 0 ? em_entry_obj(w, &S->e[S->n - 1u]) : 0u;
+    if (c.list == NULL || !em_plan(&c, &S->app, S->plan, &n, &link)) {
+        em_note(S, c.why[0] ? c.why : "busy");
+        S->appends_refused++;
+        return;
+    }
+    /* the groups already played leave the table (their queue nodes are gone); the one playing and those after it stay */
+    for (j = 0; j < S->n; j++) {
+        if (S->e[j].group >= g0) {
+            S->e[k] = S->e[j];
+            S->e[k].group -= g0;
+            k++;
+        }
+    }
+    S->n = k;
+    S->groups = S->groups > g0 ? S->groups - g0 : 0u;
+    S->group = 0;
+    if (S->n + n > EM_MAX_ENTRIES) {
+        em_note(S, "the emote is too long");
+        S->appends_refused++;
+        return;
+    }
+    if (S->n > 0) {
+        em_entry *last = &S->e[S->n - 1u];
+        if (last->loop) {
+            last->loop = 0;     /* it ends at its cycle's end: its own queue node's loop bit, as HOLD writes it */
+            if (last->node != 0u && last->group == S->group && em_arena(last->node)) {
+                em_wr8(w, last->node + EM_NODE_MODE, em_rd8(w, last->node + EM_NODE_MODE) & ~1u);
+            }
+        }
+        if (last->hold) {
+            last->hold = 0;
+            if (S->hold_phase != 0u && S->hold_node != 0u) {
+                em_wr8(w, S->hold_node + EM_NODE_MODE, em_rd8(w, S->hold_node + EM_NODE_MODE) & ~1u);
+                em_wrf(w, S->hold_node + EM_NODE_SPEED, S->hold_speed);
+                S->hold_releases++;
+            }
+            S->hold_phase = 0;
+            S->hold_node = 0;
+            S->state = SA1_EMOTE_STATE_PLAYING;
+        }
+    }
+    for (j = 0; j < n; j++) {
+        S->plan[j].group += S->groups;
+        S->e[S->n++] = S->plan[j];
+    }
+    S->groups += n;
+    S->back = (uint32_t)c.back;
+    S->flags = (S->flags & (SA1_EMOTE_IN_AIR | SA1_EMOTE_KEEP_INPUT | SA1_EMOTE_NO_PROPS)) |
+               (S->app.flags & (SA1_EMOTE_CHAIN | SA1_EMOTE_NO_TRAIL | SA1_EMOTE_HOLD));
+    S->count = S->app.count;
+    S->appends++;
+}
+
 /* ---- the hooks ---------------------------------------------------------------------------------------------------------- */
 static void em_pre(sa1g_world *w, int32_t sub, void *user)
 {
@@ -1604,6 +1804,24 @@ static void em_pre(sa1g_world *w, int32_t sub, void *user)
             em_clear(S, p.twp);
         }
     }
+    if (S->req_append && !S->req_start) {
+        /* libsa1 0.7 (THE LONGER QUEUE): behind the running emote; when it has ended meanwhile, an emote of its own */
+        S->req_append = 0;
+        if ((S->state == SA1_EMOTE_STATE_PLAYING || S->state == SA1_EMOTE_STATE_HOLDING) && !S->in_back) {
+            em_append(w, S, &p);
+        } else {
+            S->req = S->app;
+            memcpy(S->req_ev, S->app_ev, sizeof S->req_ev);
+            memcpy(S->req_mst, S->app_mst, sizeof S->req_mst);
+            S->req_block = 1;
+            S->req_has_ev = 0;
+            S->req_start = 1;
+            S->req_early = 0;
+        }
+    }
+    if (S->state == SA1_EMOTE_STATE_NONE && !S->req_start) {
+        sa1mo_world_empty(w);   /* libsa1 0.7: no emote holds a copy, nothing is latched: the animation block empties */
+    }
     if (S->req_start) {
         em_plan_ctx c;
         const char *why;
@@ -1611,7 +1829,8 @@ static void em_pre(sa1g_world *w, int32_t sub, void *user)
         em_pose from;
         int have_from;
         float lift0;
-        em_entry plan[EM_MAX_ENTRIES];  /* round 0.9.4b: a refused start leaves a running emote's entries as they are */
+        em_entry *plan = S->plan;   /* round 0.9.4b: a refused start leaves a running emote's entries as they are (libsa1
+                                       0.7: the scratch is in the block, not on the world's stack) */
         if (p.jvmode != 1u) {
             S->waits_jvmode++;  /* review R.8: 8C04BF00 needs jvmode 1; the start waits (latched) */
             return;
@@ -1640,6 +1859,8 @@ static void em_pre(sa1g_world *w, int32_t sub, void *user)
         c.p = &p;
         c.list = sa1em_list_of(p.kind, p.form);
         c.ev_mot = S->req_ev;   /* round 100-EV: the slab copies of the latch (0 for the other items) */
+        c.mst = S->req_mst;     /* libsa1 0.7: the MOTION steps' numbers; the block's keys */
+        c.block = (int)S->req_block;
         if (why == NULL && (c.list == NULL || !em_plan(&c, &S->req, plan, &n, &link))) {
             why = c.why[0] ? c.why : "busy";
         }
@@ -1842,13 +2063,47 @@ void sa1em_world_form(const struct sa1g_world *w, int32_t *kind, uint32_t *form)
     em_kind_form(w, kind, form);
 }
 
+/* libsa1 0.7: sa1_emote's items as the internal request (each step's link -1: the request's) */
+static void em_req_of(sa1em_req *r, const sa1_emote *e)
+{
+    uint32_t i;
+    memset(r, 0, sizeof *r);
+    r->count = e->count <= SA1_EMOTE_MAX_ITEMS ? e->count : SA1_EMOTE_MAX_ITEMS;
+    for (i = 0; i < r->count; i++) {
+        r->s[i].source = e->items[i].source;
+        r->s[i].index = e->items[i].index;
+        r->s[i].play = e->items[i].play;
+        r->s[i].speed = e->items[i].speed;
+        r->s[i].link = -1;
+    }
+    r->link = e->link;
+    r->flags = e->flags;
+    r->motion_fps = 60.0f;
+}
+
 sa1_status sa1em_world_check(const struct sa1g_world *w, const sa1_emote *e, uint32_t entries, char *why, size_t n)
+{
+    sa1em_req r;
+    if (w == NULL || e == NULL) {
+        if (why != NULL && n > 0) {
+            why[0] = 0;
+        }
+        return SA1_ERR_INVALID_ARGUMENT;
+    }
+    (void)entries;
+    em_req_of(&r, e);
+    return sa1em_world_check_req(w, &r, NULL, 0, why, n);
+}
+
+sa1_status sa1em_world_check_req(const struct sa1g_world *w, const sa1em_req *e, const sa1em_mstep *mst, int append, char *why,
+                                 size_t n)
 {
     em_player p;
     const char *r;
     em_plan_ctx c;
     em_entry tmp[EM_MAX_ENTRIES];
-    uint32_t cnt = 0, link = 0;
+    uint32_t cnt = 0, link = 0, entries = 0;
+    const em_state *S = em_state_of(w);
     if (why != NULL && n > 0) {
         why[0] = 0;
     }
@@ -1858,7 +2113,7 @@ sa1_status sa1em_world_check(const struct sa1g_world *w, const sa1_emote *e, uin
     if (!em_player_of(w, &p) || p.jvmode != 1u) {
         return SA1_PARTIAL;     /* before the world's first pair: the start waits for it */
     }
-    r = em_refusal_of(w, &p, e->flags);
+    r = append ? NULL : em_refusal_of(w, &p, e->flags);    /* libsa1 0.7: an append starts nothing: only its plan */
     if (r != NULL) {
         snprintf(why, n, "%s", r);
         return SA1_ERR_UNSUPPORTED;
@@ -1867,6 +2122,9 @@ sa1_status sa1em_world_check(const struct sa1g_world *w, const sa1_emote *e, uin
     c.w = w;
     c.p = &p;
     c.list = sa1em_list_of(p.kind, p.form);
+    c.mst = mst;
+    c.append = append;
+    c.prev_obj = append && S != NULL && S->n > 0 ? em_entry_obj(w, &S->e[S->n - 1u]) : 0u;
     if (c.list == NULL || !em_plan(&c, e, tmp, &cnt, &link)) {
         snprintf(why, n, "%s", c.why[0] ? c.why : "busy");
         return SA1_ERR_INVALID_ARGUMENT;
@@ -1915,12 +2173,15 @@ sa1_status sa1em_world_latch(sa1_context *ctx, struct sa1g_world *w, const sa1_e
     if (S == NULL) {
         return SA1_ERR_OUT_OF_MEMORY;
     }
-    S->req = *e;
+    em_req_of(&S->req, e);
     S->req_start = 1;
     S->req_early = early != 0;
     S->req_stop = 0;            /* a start replaces a running emote and a stop asked before it */
     S->req_has_ev = 0;          /* round 100-EV: no copies (sa1em_world_latch_ev) */
     memset(S->req_ev, 0, sizeof S->req_ev);
+    memset(S->req_mst, 0, sizeof S->req_mst);
+    S->req_block = 0;           /* libsa1 0.7 */
+    S->req_append = 0;
     return SA1_OK;
 }
 
@@ -1993,13 +2254,17 @@ sa1_status sa1em_world_latch_ev(sa1_context *ctx, struct sa1g_world *w, const sa
         S->ev_copies++;
         S->ev_bytes += b->size;
     }
-    S->req = *e;
+    em_req_of(&S->req, e);
     S->req_start = 1;
     S->req_early = early != 0;
     S->req_stop = 0;
     S->req_slab = slab;
     S->req_has_ev = used > 0u;
+    memset(S->req_ev, 0, sizeof S->req_ev);
     memcpy(S->req_ev, ev, sizeof ev);
+    memset(S->req_mst, 0, sizeof S->req_mst);
+    S->req_block = 0;           /* libsa1 0.7: R1's slabs, not the animation block */
+    S->req_append = 0;
     return SA1_OK;
 }
 
@@ -2030,6 +2295,7 @@ sa1_status sa1em_world_stop(sa1_context *ctx, struct sa1g_world *w, uint32_t how
     if (how == SA1_EMOTE_STOP_NOW) {
         S->req_start = 0;       /* the last call before a pair wins */
     }
+    S->req_append = 0;          /* libsa1 0.7: a stop drops a latched append */
     S->req_stop = 1;
     S->req_how = how;
     return SA1_OK;
@@ -2073,4 +2339,194 @@ void sa1em_world_info_get(const struct sa1g_world *w, sa1em_world_info *out)
     out->holds = S->holds;
     out->hold_releases = S->hold_releases;
     out->hold_phase = S->hold_phase;
+}
+
+/* ---- libsa1 0.7 (THE LONGER QUEUE; src/sa1_emote.h, src/sa1_motion.h) ---------------------------------------------------- */
+int sa1em_world_playing(const struct sa1g_world *w)
+{
+    const em_state *S = em_state_of(w);
+    return S != NULL && !S->in_back &&
+           (S->state == SA1_EMOTE_STATE_PLAYING || S->state == SA1_EMOTE_STATE_HOLDING || S->req_start || S->req_append);
+}
+
+/* a step's copy key in the animation block (0: none) */
+static uint32_t em_step_key(const sa1em_step *s, int32_t kind)
+{
+    if (s->source == SA1EM_SRC_MOTION) {
+        return s->index;
+    }
+    return s->source == SA1_EMOTE_EVENT ? SA1MO_KEY_EVENT(kind, s->index) : 0u;
+}
+
+sa1_status sa1em_world_latch_ex(sa1_context *ctx, struct sa1g_world *w, const sa1em_req *r, int early, int append,
+                                const struct sa1mo_motion *const *mots, const sa1em_motion_block *const *evs)
+{
+    em_state *S;
+    uint32_t keep[EM_MAX_ENTRIES + 3u * SA1EM_MAX_STEPS], nk = 0, i, j, mot[SA1EM_MAX_STEPS];
+    sa1em_mstep mst[SA1EM_MAX_STEPS];
+    int32_t kind;
+    uint32_t form;
+    sa1_status st = SA1_OK;
+    if (w == NULL || r == NULL || r->count < 1u || r->count > SA1EM_MAX_STEPS || mots == NULL || evs == NULL) {
+        return SA1_ERR_INVALID_ARGUMENT;
+    }
+    S = em_attach(ctx, w);
+    if (S == NULL) {
+        return SA1_ERR_OUT_OF_MEMORY;
+    }
+    em_kind_form(w, &kind, &form);
+    if (!append) {
+        S->req_start = 0;       /* a start replaces a latched one: its copies may go (the last call before a pair wins) */
+        S->req_append = 0;
+    }
+    /* the copies that stay: the running emote's, a latched start's and append's (an append goes behind them), this request's */
+    if (S->state != SA1_EMOTE_STATE_NONE) {
+        for (j = 0; j < S->n; j++) {
+            if (S->e[j].key != 0u) {
+                keep[nk++] = S->e[j].key;
+            }
+        }
+    }
+    if (S->req_start && S->req_block) {
+        for (i = 0; i < S->req.count; i++) {
+            keep[nk++] = em_step_key(&S->req.s[i], kind);
+        }
+    }
+    if (S->req_append) {
+        for (i = 0; i < S->app.count; i++) {
+            keep[nk++] = em_step_key(&S->app.s[i], kind);
+        }
+    }
+    for (i = 0; i < r->count; i++) {
+        keep[nk++] = em_step_key(&r->s[i], kind);
+    }
+    sa1mo_world_keep(w, keep, nk);
+    memset(mot, 0, sizeof mot);
+    memset(mst, 0, sizeof mst);
+    for (i = 0; i < r->count && st == SA1_OK; i++) {
+        if (r->s[i].source == SA1EM_SRC_MOTION && mots[i] != NULL) {
+            mot[i] = sa1mo_world_copy_motion(ctx, w, mots[i], &st);
+            mst[i].parts = mots[i]->parts;
+            mst[i].frames = mots[i]->frames;
+        } else if (r->s[i].source == SA1_EMOTE_EVENT && evs[i] != NULL) {
+            mot[i] = sa1mo_world_copy_event(ctx, w, SA1MO_KEY_EVENT(kind, r->s[i].index), evs[i], &st);
+        }
+    }
+    if (st != SA1_OK) {
+        return st;              /* SA1_ERR_LIMIT: "the emote is too long"; SA1_ERR_OUT_OF_MEMORY: no block */
+    }
+    if (append && ((S->req_start && S->req_block) || S->req_append)) {
+        /* behind a latched start or append: one request (its end becomes this one's) */
+        sa1em_req *q = S->req_append ? &S->app : &S->req;
+        uint32_t *qe = S->req_append ? S->app_ev : S->req_ev;
+        sa1em_mstep *qs = S->req_append ? S->app_mst : S->req_mst;
+        if (q->count + r->count > SA1EM_MAX_STEPS) {
+            return SA1_ERR_LIMIT;
+        }
+        for (i = 0; i < r->count; i++) {
+            q->s[q->count + i] = r->s[i];
+            qe[q->count + i] = mot[i];
+            qs[q->count + i] = mst[i];
+        }
+        if (q->s[q->count].link == 0) {
+            q->s[q->count].link = 1;    /* the first appended step blends at least 1 pair */
+        }
+        q->count += r->count;
+        q->flags = (q->flags & ~(uint32_t)(SA1_EMOTE_CHAIN | SA1_EMOTE_NO_TRAIL | SA1_EMOTE_HOLD)) |
+                   (r->flags & (SA1_EMOTE_CHAIN | SA1_EMOTE_NO_TRAIL | SA1_EMOTE_HOLD));
+        return SA1_OK;
+    }
+    if (append) {
+        S->app = *r;
+        S->app.flags &= ~SA1EM_APPEND;
+        memcpy(S->app_ev, mot, sizeof mot);
+        memcpy(S->app_mst, mst, sizeof mst);
+        S->req_append = 1;
+        return SA1_OK;
+    }
+    S->req = *r;
+    S->req.flags &= ~SA1EM_APPEND;
+    memcpy(S->req_ev, mot, sizeof mot);
+    memcpy(S->req_mst, mst, sizeof mst);
+    S->req_start = 1;
+    S->req_early = early != 0;
+    S->req_stop = 0;            /* a start replaces a running emote and a stop asked before it */
+    S->req_has_ev = 0;          /* no slab copies */
+    S->req_block = 1;
+    return SA1_OK;
+}
+
+void sa1em_world_ex_info_get(const struct sa1g_world *w, sa1em_world_ex_info *out)
+{
+    const em_state *S = em_state_of(w);
+    sa1mo_world_stats ms;
+    memset(out, 0, sizeof *out);
+    if (S == NULL) {
+        return;
+    }
+    out->steps = S->state != SA1_EMOTE_STATE_NONE ? S->n : 0u;
+    out->appends = S->appends;
+    out->appends_refused = S->appends_refused;
+    out->motion_entries = S->motion_entries;
+    sa1mo_world_stats_get(w, &ms);
+    out->idle_empties = ms.empties;
+}
+
+int sa1mo_world_holds(const struct sa1g_world *w, uint32_t id)
+{
+    const em_state *S = em_state_of(w);
+    uint32_t i;
+    if (S == NULL || id == 0u) {
+        return 0;
+    }
+    if (S->state != SA1_EMOTE_STATE_NONE) {
+        for (i = 0; i < S->n; i++) {
+            if (S->e[i].mid == id) {
+                return 1;
+            }
+        }
+    }
+    if (S->req_start && S->req_block) {
+        for (i = 0; i < S->req.count; i++) {
+            if (S->req.s[i].source == SA1EM_SRC_MOTION && S->req.s[i].index == id) {
+                return 1;
+            }
+        }
+    }
+    if (S->req_append) {
+        for (i = 0; i < S->app.count; i++) {
+            if (S->app.s[i].source == SA1EM_SRC_MOTION && S->app.s[i].index == id) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+int sa1mo_world_drawn(const sa1_context *ctx, const struct sa1g_world *w, const sa1_motion **mo, float *frame)
+{
+    const em_state *S = em_state_of(w);
+    em_player p;
+    uint32_t h;
+    if (S == NULL || S->state == SA1_EMOTE_STATE_NONE || S->in_bridge || S->in_back) {
+        return 0;
+    }
+    if (!em_player_of(w, &p) || p.twp != S->ptwp) {
+        return 0;
+    }
+    h = em_head_index(S, em_rd32(w, p.ewp + EM_EWP_LIST40));
+    if (h == 0xFFFFFFFFu || S->e[h].mid == 0u) {
+        return 0;
+    }
+    if (mo != NULL) {
+        const sa1mo_motion *m = ctx != NULL ? sa1mo_find_any(ctx, S->e[h].mid) : NULL;
+        if (m == NULL) {
+            return 0;
+        }
+        *mo = &m->view;
+    }
+    if (frame != NULL) {
+        *frame = em_rdf(w, p.ewp + EM_EWP_F3C);
+    }
+    return 1;
 }

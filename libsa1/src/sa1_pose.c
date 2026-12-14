@@ -37,6 +37,7 @@
  * that multiplied it in drew them black.
  */
 #include "sa1_capture.h"
+#include "sa1_pose_edit.h"   /* 1.0.0-beta2 (lane b2-pose): sa1_pose_welds_apply, sa1_pose_rest_local */
 
 #define BAMS_TO_RAD (6.283185307179586 / 65536.0)
 
@@ -327,6 +328,85 @@ static void apply_welds(const sa1_charset *cs, const sa1_object *o, int32_t obje
     }
 }
 
+/* 1.0.0-beta2 (lane b2-pose, the pose edit layer; sadc docs/research/gsa1_100_photo.md 4.14.2): apply_welds' types 1-3 on a caller's
+ * points (sa1_pose_edit.h). The same rules and order as apply_welds, which stays as it is (the CPU evaluator's draws are S-GOLD's) */
+uint32_t sa1_pose_welds_apply(const sa1_charset *cs, int32_t object, const uint32_t *vbase, const uint32_t *npts,
+                              const uint8_t *want, float *pos, float *nrm, uint8_t *changed)
+{
+    const sa1_object *o;
+    uint32_t i, k, n = 0;
+    if (!cs || !vbase || !npts || !pos || object < 0 || (uint32_t)object >= cs->objects.count)
+        return 0u;
+    o = &SA1_VEC(cs->objects, sa1_object)[object];
+    for (i = 0; i < cs->num_welds; i++) {
+        const sa1_weld *w = &cs->welds[i];
+        uint32_t s, d;
+        if (w->object != object || w->type < 1 || w->type > 3 || w->src_node < 0 || w->dst_node < 0 ||
+            (uint32_t)w->src_node >= o->num_nodes || (uint32_t)w->dst_node >= o->num_nodes)
+            continue;
+        s = (uint32_t)w->src_node;
+        d = (uint32_t)w->dst_node;
+        if (vbase[s] == 0xFFFFFFFFu || vbase[d] == 0xFFFFFFFFu || (want && !want[s] && !want[d]))
+            continue;
+        for (k = 0; k < w->num_pairs; k++) {
+            uint32_t ps = w->pairs[2 * k], pd = w->pairs[2 * k + 1], a, b;
+            float *pa, *pb;
+            if (ps >= npts[s] || pd >= npts[d])
+                continue;
+            a = vbase[s] + ps;
+            b = vbase[d] + pd;
+            pa = pos + 3u * a;
+            pb = pos + 3u * b;
+            if (w->type == 1) {
+                int j;
+                for (j = 0; j < 3; j++)
+                    pa[j] = pb[j] = 0.5f * (pa[j] + pb[j]);
+                if (nrm)
+                    avg_normal(nrm + 3u * a, nrm + 3u * b);
+                if (changed)
+                    changed[a] = changed[b] = 1u;
+            } else if (w->type == 2) {
+                memcpy(pb, pa, 3 * sizeof(float));
+                if (nrm)
+                    memcpy(nrm + 3u * b, nrm + 3u * a, 3 * sizeof(float));
+                if (changed)
+                    changed[b] = 1u;
+            } else {
+                memcpy(pa, pb, 3 * sizeof(float));
+                if (nrm)
+                    memcpy(nrm + 3u * a, nrm + 3u * b, 3 * sizeof(float));
+                if (changed)
+                    changed[a] = 1u;
+            }
+            n++;
+        }
+    }
+    return n;
+}
+
+/* 1.0.0-beta2 (lane b2-pose): a node's local transform at rest, as step 1 of sa1_pose_evaluate_ov makes it without a motion */
+void sa1_pose_rest_local(const sa1_charset *cs, int32_t object, uint32_t node, double m[12])
+{
+    const sa1_object *o;
+    const sa1_node *nd;
+    double ang[3];
+    float f[12];
+    int i;
+    for (i = 0; i < 12; i++)
+        m[i] = (i == 0 || i == 5 || i == 10) ? 1.0 : 0.0;
+    if (!cs || object < 0 || (uint32_t)object >= cs->objects.count)
+        return;
+    o = &SA1_VEC(cs->objects, sa1_object)[object];
+    if (node >= o->num_nodes)
+        return;
+    nd = &o->nodes[node];
+    ang[0] = nd->ang[0];
+    ang[1] = nd->ang[1];
+    ang[2] = nd->ang[2];
+    mtx_local(nd->flags, nd->pos, ang, nd->scl, f);
+    for (i = 0; i < 12; i++)
+        m[i] = f[i];
+}
 sa1_status sa1_pose_evaluate(sa1_context *ctx, const sa1_charset *cs, sa1_instance *inst, int32_t object,
                              int32_t motion, float frame, uint32_t flags)
 {

@@ -96,6 +96,21 @@
  *   animation is a copy of a row or extra of its wheel, and that a failed read leaves sa1_last_error as it was; T9 checks the
  *   lift refined at load with the welded CPU pose (the block's lift) and the drawn body's lowest point against the stand's.
  * ------------------------------------------------------------------------------------------------------------------------
+ *
+ * ---- API NOTES (round 1.0.0-beta2, b2-gen; sadc docs/research/emotes_ev.md 16.2.3, 16.6 E1, 10.1 T5; plan100b2/r2 3 C1, C4, C5)
+ * Step E's data: the generated catalogues hold Dr. Eggman (kind 1: 24 rows + 3 extras, 20 cutscene animations) and Tikal
+ *   (kind 4: 9 rows, 36 cutscene animations), from SADC/docs/research/emote_actions_eggman.tsv / _tikal.tsv. The generated
+ *   sa1em_list_of / sa1ev_list_of give them only while SA1EM_EGGTIK_LISTED is 1 (never until src/sa1_emote.h defines
+ *   SA1EM_EGGTIK_BUILT, then the -O0 build at once and the optimised archives once it is 1: b2-p1's switch, set once L7
+ *   passes); sa1em_list_all / sa1ev_list_all (declared below) give every list. et_catalogue (16.6 E1) checks the counts,
+ *   the order, the names and dup_of against the TSVs, the cutscene entries' fields, and the gate's state through a context
+ *   with their character sets loaded; T1 / T2 follow the gate (the six's 334 unchanged).
+ * C5: every label is "" (the field is kept: sa1em_entry and sa1_emote_info keep their shape); E12 checks it.
+ * C1: --measure-lift measures Tails' stand and each pose over a whole tail cycle (LIFT_CYCLE pairs each; emote_lift.tsv's
+ *   pairs column), ev_lift_tails checks his lifted entries the way the R1 verifier did (within 0.10 of the stand at 1/64).
+ * C4: ev_matrix (10.1's T5) compares the drawn body's node matrices with an independent forward kinematics of the copied
+ *   motion written in this file (never sa1_pose.c), within 1e-4.
+ * ------------------------------------------------------------------------------------------------------------------------
  */
 #include <math.h>
 #include <stddef.h>
@@ -111,6 +126,7 @@
 #include "sa1_emote.h"
 #include "sa1_emote_ev.h"  /* round 100-EV: the cutscene animations' catalogue (T1-T9) */
 #include "sa1_hostobj.h"    /* sa1ho_world_heap: the game heap */
+#include "sa1_capture.h"    /* round 1.0.0-beta2 (C4): sa1_character_capture, the drawn models' records and matrices */
 #include "test_util.h"
 #include "guard_alloc.c"    /* SA1_GUARD_ALLOC=1 or --guard-alloc: every library heap block against a guard page */
 #define sa1_host_defaults(h) (sa1_host_defaults(h), ga_host(h))
@@ -1430,15 +1446,17 @@ static void t_refusals(sa1_context *ctx)
 typedef struct tsv_e {
     char name[64], label[96];
     uint32_t frames;
+    uint32_t motion;            /* round 1.0.0-beta2: motion_addr (et_catalogue's dup_of) */
 } tsv_e;
 
 /* the offered entries of a (kind, form) list from the research TSVs, in list order; -1: the file is missing */
 static int tsv_list(int32_t kind, uint32_t form, tsv_e *out, int max)
 {
-    static const char *files[9] = { "sonic", NULL, "tails", "knuckles", NULL, "amy", "gamma", "big", "supersonic" };
+    static const char *files[9] = { "sonic", "eggman", "tails", "knuckles", "tikal", "amy", "gamma", "big", "supersonic" };
     char path[1024], line[8192], *cell[40];
     const char *f = (kind == SA1_CHAR_SONIC && form == SA1_EMOTE_FORM_SUPER) ? "supersonic" : files[kind];
     int n = 0, pass, hdr_n = 0, c_act = -1, c_name = -1, c_label = -1, c_wheel = -1, c_frames = -1, c_col = -1, c;
+    int c_motion = -1;
     FILE *fp;
     char hdr[40][32];
     snprintf(path, sizeof path, "%s/emote_actions_%s.tsv", g_tsv, f);
@@ -1470,6 +1488,7 @@ static int tsv_list(int32_t kind, uint32_t form, tsv_e *out, int max)
                     c_label = !strcmp(cell[c], "label") ? c : c_label;
                     c_wheel = !strcmp(cell[c], "wheel") ? c : c_wheel;
                     c_frames = !strcmp(cell[c], "frames") ? c : c_frames;
+                    c_motion = !strcmp(cell[c], "motion_addr") ? c : c_motion;
                     if (kind == SA1_CHAR_SUPER_SONIC && !strcmp(cell[c], "kind8")) {
                         c_col = c;
                     }
@@ -1492,8 +1511,9 @@ static int tsv_list(int32_t kind, uint32_t form, tsv_e *out, int max)
             }
             if (n < max) {
                 snprintf(out[n].name, sizeof out[n].name, "%s", cell[c_name]);
-                snprintf(out[n].label, sizeof out[n].label, "%s", cell[c_label]);
+                snprintf(out[n].label, sizeof out[n].label, "%s", c_label >= 0 && c_label < nc ? cell[c_label] : "");
                 out[n].frames = (uint32_t)strtoul(cell[c_frames], NULL, 10);
+                out[n].motion = c_motion >= 0 && c_motion < nc ? (uint32_t)strtoul(cell[c_motion], NULL, 16) : 0u;
             }
             n++;
         }
@@ -1533,7 +1553,7 @@ static void t_list(sa1_context *ctx)
     size_t li;
     sa1_context *c2 = NULL;
     sa1_host h;
-    printf("== E12 list: the catalogue without a world equals the TSVs; frames; dup_of by the drawn object and motion\n");
+    printf("== E12 list: the catalogue without a world equals the TSVs (names; every label \"\": C5); frames; dup_of by the drawn object and motion\n");
     sa1_host_defaults(&h);
     h.log = log_cb;
     if (sa1_init(&h, &c2) == SA1_OK) {
@@ -1566,7 +1586,8 @@ static void t_list(sa1_context *ctx)
             memset(&info, 0, sizeof info);
             info.struct_size = sizeof info;
             sa1_emote_get(ctx, L->kind, L->form, i, &info);
-            if (nt < 0 || (int)i >= nt || strcmp(info.internal_name, T[i].name) || strcmp(info.label, T[i].label)) {
+            /* round 1.0.0-beta2 (C5): the TSVs' labels are not shipped: every label is "" */
+            if (nt < 0 || (int)i >= nt || strcmp(info.internal_name, T[i].name) || info.label == NULL || info.label[0] != 0) {
                 name_bad++;
                 if (!first[0]) {
                     snprintf(first, sizeof first, "entry %u %s / %s vs TSV %s / %s", (unsigned)i, info.internal_name,
@@ -2836,6 +2857,16 @@ static const struct {
 } k_ev_want[6] = { { SA1_CHAR_SONIC, 80 }, { SA1_CHAR_TAILS, 65 }, { SA1_CHAR_KNUCKLES, 35 },
                    { SA1_CHAR_AMY, 88 },   { SA1_CHAR_GAMMA, 31 }, { SA1_CHAR_BIG, 35 } };
 
+/* round 1.0.0-beta2 (b2-gen, step E): the generated files' lists with step E's gate ignored (src/sa1_emote_names.c,
+   src/sa1_emote_events.c: no header declares them) and the gate's answer in this archive */
+const sa1em_list *sa1em_list_all(int32_t kind, uint32_t form);
+const sa1ev_list *sa1ev_list_all(int32_t kind);
+
+static int et_listed(void)
+{
+    return sa1em_list_of(SA1_CHAR_EGGMAN, SA1_EMOTE_FORM_NORMAL) != NULL;
+}
+
 static int ev_find(int32_t kind, const char *name)
 {
     const sa1ev_list *l = sa1ev_list_of(kind);
@@ -2887,6 +2918,150 @@ static uint32_t qhead_motion(const sa1g_world *w)
     }
     node = rd32(w, e + E_LIST40);
     return arena(node) ? rd32(w, node + N_MOTION) : 0u;
+}
+
+/* ---- 16.6 E1 et_catalogue (round 1.0.0-beta2, b2-gen, step E) -------------------------------------------------------------- */
+static void t_et_catalogue(sa1_context *ctx)
+{
+    static const struct {
+        int32_t kind;
+        uint32_t rows, extras, events, nodes;
+    } want[2] = { { SA1_CHAR_EGGMAN, 24u, 3u, 20u, 24u }, { SA1_CHAR_TIKAL, 9u, 0u, 36u, 103u } };
+#if defined(SA1EM_EGGTIK_BUILT)
+    const char *hdr = SA1EM_EGGTIK_BUILT ? "src/sa1_emote.h: SA1EM_EGGTIK_BUILT 1" : "src/sa1_emote.h: SA1EM_EGGTIK_BUILT 0";
+#else
+    const char *hdr = "src/sa1_emote.h does not define SA1EM_EGGTIK_BUILT";
+#endif
+    uint32_t k, i, j, labels = 0, lists = 0;
+    const int listed = et_listed();
+    (void)ctx;
+    printf("== 16.6 E1 et_catalogue: Dr. Eggman's and Tikal's catalogue (step E) - rows, extras, cutscene animations, names, "
+           "dup_of; no label in any list (C5); step E's gate\n");
+    for (k = 0; k < 9u; k++) {
+        for (j = 0; j < 2u; j++) {
+            const sa1em_list *l = (j == 0u || k == 0u) ? sa1em_list_all((int32_t)k, j) : NULL;
+            if (l == NULL) {
+                continue;
+            }
+            lists++;
+            for (i = 0; i < l->count; i++) {
+                labels += l->e[i].label == NULL || l->e[i].label[0] != 0;
+            }
+        }
+    }
+    CHECK(lists == 10u && labels == 0u, "C5: every label of the %u lists of the names table is \"\" (%u are not)",
+          (unsigned)lists, (unsigned)labels);
+    for (k = 0; k < 2u; k++) {
+        const sa1em_list *l = sa1em_list_all(want[k].kind, SA1_EMOTE_FORM_NORMAL);
+        const sa1ev_list *v = sa1ev_list_all(want[k].kind);
+        static tsv_e T[64];
+        int nt = tsv_list(want[k].kind, SA1_EMOTE_FORM_NORMAL, T, 64);
+        uint32_t rows = 0, extras = 0, order_bad = 0, tsv_bad = 0, dup_bad = 0, ev_names = 0, ev_bad = 0, keys = 0;
+        char first[160] = "";
+        for (i = 0; l != NULL && i < l->count; i++) {
+            const sa1em_entry *e = &l->e[i];
+            int32_t wd = -1;
+            if (e->source == SA1_EMOTE_ROW) {
+                order_bad += e->index != rows || extras != 0u || (e->flags & SA1_EMOTE_F_EXTRA) != 0u || e->frames != 0u;
+                rows++;
+            } else {
+                order_bad += e->source != SA1_EMOTE_EXTRA || e->index != extras || !(e->flags & SA1_EMOTE_F_EXTRA);
+                extras++;
+            }
+            for (j = 0; j < i; j++) {
+                keys += l->e[j].source == e->source && l->e[j].index == e->index;
+            }
+            if (nt < 0 || (int)i >= nt || strcmp(e->name, T[i].name) != 0 ||
+                (e->source == SA1_EMOTE_EXTRA && (e->frames != T[i].frames || e->motion != T[i].motion))) {
+                tsv_bad++;
+                if (!first[0]) {
+                    snprintf(first, sizeof first, "entry %u %s vs the TSV's %s", (unsigned)i, e->name,
+                             nt >= 0 && (int)i < nt ? T[i].name : "-");
+                }
+                continue;
+            }
+            for (j = 0; j < i && wd < 0; j++) {
+                if (T[j].motion == T[i].motion) {
+                    wd = (int32_t)j;
+                }
+            }
+            if (e->dup_of != wd) {
+                dup_bad++;
+                if (!first[0]) {
+                    snprintf(first, sizeof first, "entry %u %s: dup_of %d, the TSV's motion says %d", (unsigned)i, e->name,
+                             (int)e->dup_of, (int)wd);
+                }
+            }
+        }
+        for (i = 0; v != NULL && i < v->count; i++) {
+            const sa1ev_entry *e = &v->e[i];
+            uint32_t has = 0;
+            for (j = 0; j < i; j++) {
+                ev_names += strcmp(v->e[j].name, e->name) == 0;
+            }
+            for (j = 0; j < e->num_events; j++) {
+                has |= e->events[j] == e->event;
+                ev_bad += j > 0 && e->events[j] <= e->events[j - 1];
+            }
+            ev_bad += !has || e->nodes != want[k].nodes || e->object != 0u || !(e->flags & SA1_EMOTE_F_EVENT) ||
+                      e->file >= sa1ev_num_files || sa1ev_files[e->file].event != e->event ||
+                      (sa1ev_files[e->file].cast & (1u << (uint32_t)want[k].kind)) == 0u || e->frames == 0u ||
+                      (e->type != 3u && e->type != 7u) || e->lift < 0.0f || e->lift > 8.0f;
+        }
+        CHECK(l != NULL && v != NULL && rows == want[k].rows && extras == want[k].extras && nt == (int)(rows + extras) &&
+                  v->count == want[k].events && order_bad == 0u && keys == 0u && tsv_bad == 0u && dup_bad == 0u &&
+                  ev_names == 0u && ev_bad == 0u,
+              "%s: %u rows and %u extras (the TSV's %d), %u cutscene animations on his/her %u-node body; %u order, %u key, %u "
+              "name, %u dup_of mismatches; cutscene names unique (%u clashes), their fields (%u bad)%s%s",
+              k_kinds[want[k].kind], (unsigned)rows, (unsigned)extras, nt, v != NULL ? (unsigned)v->count : 0u,
+              (unsigned)want[k].nodes, (unsigned)order_bad, (unsigned)keys, (unsigned)tsv_bad, (unsigned)dup_bad,
+              (unsigned)ev_names, (unsigned)ev_bad, first[0] ? "; first: " : "", first);
+    }
+    {
+        /* the gate's answer through the public API, in a context with Eggman's and Tikal's character sets */
+        sa1_context *c2 = NULL;
+        sa1_host h;
+        sa1_coords co;
+        sa1_load_options lo;
+        uint32_t n1 = 0, n4 = 0, get_bad = 0;
+        sa1_status st = SA1_ERR_NOT_LOADED;
+        sa1_host_defaults(&h);
+        h.log = log_cb;
+        h.log_level = SA1_LOG_WARN;
+        if (sa1_init(&h, &c2) == SA1_OK) {
+            memset(&co, 0, sizeof co);
+            co.struct_size = sizeof co;
+            sa1_coords_preset(SA1_COORDS_PRESET_NATIVE, &co);
+            sa1_set_coords(c2, &co);
+            memset(&lo, 0, sizeof lo);
+            lo.struct_size = sizeof lo;
+            lo.characters = (1u << SA1_CHAR_EGGMAN) | (1u << SA1_CHAR_TIKAL);
+            lo.flags = SA1_LOAD_DEFAULT;
+            st = sa1_load_disc(c2, g_gdi, &lo);
+            if (!SA1_FAILED(st)) {
+                n1 = sa1_emote_count(c2, SA1_CHAR_EGGMAN, SA1_EMOTE_FORM_NORMAL);
+                n4 = sa1_emote_count(c2, SA1_CHAR_TIKAL, SA1_EMOTE_FORM_NORMAL);
+                for (k = 0; k < 2u; k++) {
+                    uint32_t n = k ? n4 : n1, base = sa1em_list_all(want[k].kind, 0)->count;
+                    for (i = 0; i < n; i++) {
+                        sa1_emote_info info;
+                        memset(&info, 0, sizeof info);
+                        info.struct_size = sizeof info;
+                        get_bad += sa1_emote_get(c2, want[k].kind, SA1_EMOTE_FORM_NORMAL, i, &info) != SA1_OK ||
+                                   info.label == NULL || info.label[0] != 0 ||
+                                   info.source != (i < base ? sa1em_list_all(want[k].kind, 0)->e[i].source : SA1_EMOTE_EVENT);
+                    }
+                }
+            }
+            sa1_shutdown(c2);
+        }
+        CHECK(!SA1_FAILED(st) && n1 == (listed ? 47u : 0u) && n4 == (listed ? 45u : 0u) && get_bad == 0u &&
+                  (sa1em_list_of(SA1_CHAR_TIKAL, 0) != NULL) == listed && (sa1ev_list_of(SA1_CHAR_EGGMAN) != NULL) == listed &&
+                  (sa1ev_list_of(SA1_CHAR_TIKAL) != NULL) == listed,
+              "step E's gate (%s): this archive %s - sa1_emote_count Eggman %u, Tikal %u (with their character sets; %u get "
+              "mismatches); the four getters agree", hdr, listed ? "lists them (47 and 45)" : "does not list them yet (0 and 0)",
+              (unsigned)n1, (unsigned)n4, (unsigned)get_bad);
+    }
 }
 
 /* ---- T1 ev_catalogue ------------------------------------------------------------------------------------------------------- */
@@ -2953,8 +3128,9 @@ static void t_ev_catalogue(sa1_context *ctx)
     }
     CHECK(sa1_emote_count(ctx, SA1_CHAR_SUPER_SONIC, 0) == base_count(ctx, SA1_CHAR_SUPER_SONIC, 0) &&
               sa1_emote_count(ctx, SA1_CHAR_SONIC, SA1_EMOTE_FORM_SUPER) == base_count(ctx, SA1_CHAR_SONIC, SA1_EMOTE_FORM_SUPER) &&
-              sa1ev_list_of(SA1_CHAR_EGGMAN) == NULL && sa1ev_list_of(SA1_CHAR_TIKAL) == NULL,
-          "none for kind 8, the General form, Eggman and Tikal");
+              (sa1ev_list_of(SA1_CHAR_EGGMAN) != NULL) == et_listed() && (sa1ev_list_of(SA1_CHAR_TIKAL) != NULL) == et_listed(),
+          "none for kind 8 and the General form; Eggman's and Tikal's %s (step E's gate, et_catalogue)",
+          et_listed() ? "listed" : "not listed in this archive");
 }
 
 /* ---- round r1-fix-ev: no cutscene animation is a copy of its wheel's rows and extras --------------------------------------- */
@@ -3158,28 +3334,36 @@ static void t_ev_loader(sa1_context *ctx)
     uint32_t k, i, fails = 0, notready = 0, loaded = 0, bytes = 0;
     double t0;
     printf("== T2 ev_loader: every cutscene animation loads (SHA-1, bounds); an altered or unreadable file; two threads\n");
+    /* round 1.0.0-beta2: Eggman's and Tikal's too once step E's gate lists them (their entries share 10 cutscene files with
+       the six, and the loader reads every kind's entries of a file at once) */
+    const int32_t kinds[8] = { SA1_CHAR_SONIC, SA1_CHAR_TAILS, SA1_CHAR_KNUCKLES, SA1_CHAR_AMY, SA1_CHAR_GAMMA, SA1_CHAR_BIG,
+                               SA1_CHAR_EGGMAN, SA1_CHAR_TIKAL };
+    const uint32_t nk = et_listed() ? 8u : 6u, want = et_listed() ? 390u : 334u;
     t0 = tu_now_ms();
-    for (k = 0; k < 6u; k++) {
-        const sa1ev_list *l = sa1ev_list_of(k_ev_want[k].kind);
+    for (k = 0; k < nk; k++) {
+        const sa1ev_list *l = sa1ev_list_of(kinds[k]);
         for (i = 0; i < l->count; i++) {
-            fails += sa1_emote_event_load(ctx, k_ev_want[k].kind, i) != SA1_OK;
+            fails += sa1_emote_event_load(ctx, kinds[k], i) != SA1_OK;
         }
     }
-    for (k = 0; k < 6u; k++) {
-        const sa1ev_list *l = sa1ev_list_of(k_ev_want[k].kind);
+    for (k = 0; k < nk; k++) {
+        const sa1ev_list *l = sa1ev_list_of(kinds[k]);
         for (i = 0; i < l->count; i++) {
-            notready += sa1_emote_event_ready(ctx, k_ev_want[k].kind, i) != 1;
+            notready += sa1_emote_event_ready(ctx, kinds[k], i) != 1;
         }
     }
     sa1ev_stats(ctx, &loaded, &bytes);
-    CHECK(fails == 0 && notready == 0 && loaded == 334u,
-          "all 334 load from the GDI in %.0f ms (%u failed, %u not ready; the cache holds %u, %u bytes)", tu_now_ms() - t0,
-          (unsigned)fails, (unsigned)notready, (unsigned)loaded, (unsigned)bytes);
+    CHECK(fails == 0 && notready == 0 && loaded == want,
+          "all %u load from the GDI in %.0f ms (%u failed, %u not ready; the cache holds %u, %u bytes)", (unsigned)want,
+          tu_now_ms() - t0, (unsigned)fails, (unsigned)notready, (unsigned)loaded, (unsigned)bytes);
     ev_no_copies(ctx);     /* round r1-fix-ev */
-    CHECK(sa1_emote_event_load(ctx, SA1_CHAR_EGGMAN, 0) == SA1_ERR_INVALID_ARGUMENT &&
+    CHECK(sa1_emote_event_load(ctx, SA1_CHAR_EGGMAN, sa1ev_list_all(SA1_CHAR_EGGMAN)->count) == SA1_ERR_INVALID_ARGUMENT &&
               sa1_emote_event_load(ctx, SA1_CHAR_SONIC, 80) == SA1_ERR_INVALID_ARGUMENT &&
-              sa1_emote_event_ready(ctx, SA1_CHAR_TIKAL, 0) == SA1_ERR_INVALID_ARGUMENT,
-          "Eggman, an index past the list, Tikal: SA1_ERR_INVALID_ARGUMENT");
+              sa1_emote_event_ready(ctx, SA1_CHAR_TIKAL, sa1ev_list_all(SA1_CHAR_TIKAL)->count) == SA1_ERR_INVALID_ARGUMENT &&
+              (et_listed() || (sa1_emote_event_load(ctx, SA1_CHAR_EGGMAN, 0) == SA1_ERR_INVALID_ARGUMENT &&
+                               sa1_emote_event_ready(ctx, SA1_CHAR_TIKAL, 0) == SA1_ERR_INVALID_ARGUMENT)),
+          "an index past Eggman's, Sonic's and Tikal's lists%s: SA1_ERR_INVALID_ARGUMENT",
+          et_listed() ? "" : " (and any of theirs while step E's gate is closed)");
     {
         /* an altered file and an unreadable one, through a second context's file callback */
         sa1_context *c2 = NULL;
@@ -3315,8 +3499,8 @@ static void t_ev_loader(sa1_context *ctx)
                 used[l->e[i].file] = 1;
             }
         }
-        for (k = 0; k < 6u; k++) {
-            const sa1ev_list *l = sa1ev_list_of(k_ev_want[k].kind);
+        for (k = 0; k < (et_listed() ? 8u : 6u); k++) {     /* round 1.0.0-beta2: Eggman's and Tikal's once listed */
+            const sa1ev_list *l = sa1ev_list_of(k < 6u ? k_ev_want[k].kind : k == 6u ? SA1_CHAR_EGGMAN : SA1_CHAR_TIKAL);
             for (i = 0; i < l->count; i++) {
                 if (used[l->e[i].file]) {
                     want++;
@@ -3606,6 +3790,288 @@ static void t_ev_copy(sa1_context *ctx)
           (unsigned)same, (unsigned)n, first_bad[0] ? "; " : "", first_bad);
 }
 
+/* ---- C4 ev_matrix (round 1.0.0-beta2, b2-gen; emotes_ev.md 10.1 T5, plan100b2/r2 section 3 C4) ----------------------------
+   The plan's T5: the drawn body's node matrices against an independent forward kinematics written here (never sa1_pose.c):
+   the body's NJS_OBJECT tree read from the world (evalflags, model, pos, ang, scl, child, sibling), every node's local
+   matrix T(pos) Rz Ry Rx S(scl) (NJD_EVAL_ZXY_ANG: T Ry Rx Rz S; the Ninja SDK's documented order, angles 0x10000 a turn),
+   the copied motion's keys (the world's slab copy at the queue head: T5 ev_copy checks it is the disc's) at the queue's
+   frame, a channel without keys taking the node's own values. As the game's motion player does (READ sadc
+   src/1st_read/code_8C03FDC0.c func_8C03FE60, code_8C03FF90.c func_8C0400A0 / _0400F8 / _040150 / _0401A8): every node is
+   translated, turned and scaled whatever its NJD_EVAL_UNIT_* bits say, and the ROOT's NJD_EVAL_ZXY_ANG picks the turn order
+   of the whole tree. Each tree node whose model the game drew in the last pair
+   (the capture records, sa1_character_capture: the model's guest address and its model -> SA1 world matrix) is compared
+   relative to the first such node, so the character's place, turn and the host's axes cancel. The emote is played once
+   and held (SA1_EMOTE_HOLD) so the drawn frame is the queue's (nbFrame - 1, a fixed frame). The display's own models
+   (not in the tree) are not compared. Within 1e-4 (rotation terms; translations relative to max(1, |t|)). */
+typedef struct fk_node {
+    uint32_t model, flags;
+    int32_t parent;
+    float pos[3], scl[3];
+    int32_t ang[3];
+} fk_node;
+
+#define FK_MAX 128u
+
+static void fk_walk(const sa1g_world *w, uint32_t a, int32_t parent, fk_node *out, uint32_t *n, int depth)
+{
+    while (a != 0u && *n < FK_MAX && depth < 64) {
+        uint32_t i = (*n)++, k, ch;
+        fk_node *nd = &out[i];
+        nd->flags = rdx32(w, a);
+        nd->model = rdx32(w, a + 4u) & 0x1FFFFFFFu;
+        nd->parent = parent;
+        for (k = 0; k < 3u; k++) {
+            nd->pos[k] = rdfx(w, a + 8u + 4u * k);
+            nd->ang[k] = (int32_t)rdx32(w, a + 0x14u + 4u * k);
+            nd->scl[k] = rdfx(w, a + 0x20u + 4u * k);
+        }
+        ch = rdx32(w, a + 0x2Cu);
+        if (ch != 0u) {
+            fk_walk(w, ch, (int32_t)i, out, n, depth + 1);
+        }
+        a = rdx32(w, a + 0x30u);
+    }
+}
+
+/* a channel's value at `f` (keys of 16 bytes: the frame, then 3 floats or 3 angles); 0: no keys */
+static int fk_key(const sa1g_world *w, uint32_t p, uint32_t n, float f, int is_ang, double v[3])
+{
+    uint32_t j, k;
+    if (p == 0u || n == 0u) {
+        return 0;
+    }
+    for (j = 0; j + 1u < n && (float)rdx32(w, p + 16u * (j + 1u)) <= f; j++) {
+    }
+    for (k = 0; k < 3u; k++) {
+        uint32_t a0 = rdx32(w, p + 16u * j + 4u + 4u * k);
+        double x0 = is_ang ? (double)(int32_t)a0 : (double)rdfx(w, p + 16u * j + 4u + 4u * k), x1 = x0, t = 0.0;
+        float f0 = (float)rdx32(w, p + 16u * j);
+        if (j + 1u < n && f > f0) {
+            float f1 = (float)rdx32(w, p + 16u * (j + 1u));
+            x1 = is_ang ? (double)(int32_t)rdx32(w, p + 16u * (j + 1u) + 4u + 4u * k) : (double)rdfx(w, p + 16u * (j + 1u) + 4u + 4u * k);
+            t = (double)(f - f0) / (double)(f1 - f0);
+        }
+        v[k] = x0 + (x1 - x0) * t;
+    }
+    return 1;
+}
+
+static void fk_mul(const double a[12], const double b[12], double r[12])
+{
+    int i, j;
+    for (i = 0; i < 3; i++) {
+        for (j = 0; j < 4; j++) {
+            r[4 * i + j] = a[4 * i] * b[j] + a[4 * i + 1] * b[4 + j] + a[4 * i + 2] * b[8 + j] + (j == 3 ? a[4 * i + 3] : 0.0);
+        }
+    }
+}
+
+/* r = inv(a) * b for 3x4 affine matrices (column vectors) */
+static int fk_rel(const double a[12], const double b[12], double r[12])
+{
+    double m[9], det, iv[12];
+    int i, j;
+    for (i = 0; i < 3; i++) {
+        for (j = 0; j < 3; j++) {
+            m[3 * i + j] = a[4 * i + j];
+        }
+    }
+    det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]);
+    if (fabs(det) < 1e-12) {
+        return 0;
+    }
+    iv[0] = (m[4] * m[8] - m[5] * m[7]) / det;
+    iv[1] = (m[2] * m[7] - m[1] * m[8]) / det;
+    iv[2] = (m[1] * m[5] - m[2] * m[4]) / det;
+    iv[4] = (m[5] * m[6] - m[3] * m[8]) / det;
+    iv[5] = (m[0] * m[8] - m[2] * m[6]) / det;
+    iv[6] = (m[2] * m[3] - m[0] * m[5]) / det;
+    iv[8] = (m[3] * m[7] - m[4] * m[6]) / det;
+    iv[9] = (m[1] * m[6] - m[0] * m[7]) / det;
+    iv[10] = (m[0] * m[4] - m[1] * m[3]) / det;
+    for (i = 0; i < 3; i++) {
+        iv[4 * i + 3] = -(iv[4 * i] * a[3] + iv[4 * i + 1] * a[7] + iv[4 * i + 2] * a[11]);
+    }
+    fk_mul(iv, b, r);
+    return 1;
+}
+
+static void fk_rot(int axis, int32_t ang, double r[12])
+{
+    double t = (double)ang * (6.283185307179586 / 65536.0), c = cos(t), s = sin(t);
+    memset(r, 0, 12 * sizeof(double));
+    r[0] = r[5] = r[10] = 1.0;
+    if (axis == 0) {
+        r[5] = c; r[6] = -s; r[9] = s; r[10] = c;
+    } else if (axis == 1) {
+        r[0] = c; r[2] = s; r[8] = -s; r[10] = c;
+    } else {
+        r[0] = c; r[1] = -s; r[4] = s; r[5] = c;
+    }
+}
+
+/* every node's model -> body matrix at frame f of the motion at guest `mot` (nodes in the tree's depth-first order, the
+   motion's per-node table in the same order) */
+static void fk_pose(const sa1g_world *w, const fk_node *nd, uint32_t n, uint32_t mot, float f, double (*out)[12])
+{
+    uint32_t md = rdx32(w, mot), typ = rdx32(w, mot + 8u) & 0xFFFFu, nf = (rdx32(w, mot + 8u) >> 16) & 0xFu, i, k, ch;
+    const uint32_t zxy = n > 0u ? (nd[0].flags & 0x20u) : 0u;      /* the root's NJD_EVAL_ZXY_ANG, for every node */
+    for (i = 0; i < n; i++) {
+        double pos[3], ang[3], scl[3], l[12], m[12], r[12];
+        uint32_t ord[3], q;
+        for (k = 0; k < 3u; k++) {
+            pos[k] = nd[i].pos[k];
+            ang[k] = (double)nd[i].ang[k];
+            scl[k] = nd[i].scl[k];
+        }
+        for (k = 0, ch = 0; k < 3u && ch < nf; k++) {
+            uint32_t pp, cc;
+            if (!(typ & (1u << k))) {
+                continue;
+            }
+            pp = rdx32(w, md + 8u * nf * i + 4u * ch);
+            cc = rdx32(w, md + 8u * nf * i + 4u * (nf + ch));
+            ch++;
+            fk_key(w, pp, cc, f, k == 1u, k == 0u ? pos : k == 1u ? ang : scl);
+        }
+        memset(l, 0, sizeof l);
+        l[0] = l[5] = l[10] = 1.0;
+        l[3] = pos[0];
+        l[7] = pos[1];
+        l[11] = pos[2];
+        {
+            if (zxy) {                      /* NJD_EVAL_ZXY_ANG: T Ry Rx Rz */
+                ord[0] = 1; ord[1] = 0; ord[2] = 2;
+            } else {                        /* T Rz Ry Rx */
+                ord[0] = 2; ord[1] = 1; ord[2] = 0;
+            }
+            for (q = 0; q < 3u; q++) {
+                fk_rot((int)ord[q], (int32_t)lround(ang[ord[q]]), r);
+                fk_mul(l, r, m);
+                memcpy(l, m, sizeof l);
+            }
+        }
+        {
+            for (q = 0; q < 3u; q++) {
+                l[4u * q] *= scl[0];
+                l[4u * q + 1u] *= scl[1];
+                l[4u * q + 2u] *= scl[2];
+            }
+        }
+        if (nd[i].parent >= 0) {
+            fk_mul(out[nd[i].parent], l, out[i]);
+        } else {
+            memcpy(out[i], l, sizeof l);
+        }
+    }
+}
+
+static void t_ev_matrix(sa1_context *ctx)
+{
+    uint32_t n = 0, same = 0, k, i, step = 0, cmp_total = 0, skipped = 0;
+    double worst_all = 0.0;
+    char first_bad[200] = "", worst_name[16] = "";
+    printf("== C4 ev_matrix (10.1's T5): 30 sampled entries, held on their last frame - the drawn body's node matrices against "
+           "an independent forward kinematics of the copied motion (this file's, not sa1_pose.c), within 1e-4\n");
+    for (k = 0; k < 6u && n < 30u; k++) {
+        int32_t kind = k_ev_want[k].kind;
+        const sa1ev_list *l = sa1ev_list_of(kind);
+        sa1_character_id id = mk(ctx, kind, 0.5f, 0);
+        sa1g_world *w;
+        run(ctx, id, 8);
+        w = sa1_character_world(ctx, id);
+        for (i = (step * 5u) % 11u; l != NULL && w != NULL && i < l->count && n < 30u; i += 11u) {
+            const sa1ev_entry *e = &l->e[i];
+            static fk_node nd[FK_MAX];
+            static double fk[FK_MAX][12];
+            const sa1_cap_rec *recs = NULL;
+            sa1_capture *cap;
+            uint32_t nn = 0, nr, r, j, cmp = 0, m, firstn = 0xFFFFFFFFu;
+            double worst = 0.0, cap_first[12], cap_m[12], rc[12], rf[12];
+            int p, held = 0;
+            qhead_t q;
+            n++;
+            sa1_emote_event_load(ctx, kind, i);
+            if (emote_ev_ready(ctx, id, i, SA1_EMOTE_PLAY_ONCE, SA1_EMOTE_HOLD, 16.0f) != SA1_OK) {
+                skipped++;
+                continue;
+            }
+            for (p = 0; p < 4000 && !held; p++) {
+                sa1_state_ex x;
+                tick(ctx, id, 0, 0, 0);
+                xstate(ctx, id, &x);
+                held = x.emote_state == SA1_EMOTE_STATE_HOLDING;
+            }
+            tick(ctx, id, 0, 0, 0);
+            qhead(w, &q);
+            m = qhead_motion(w);
+            cap = sa1_character_capture(ctx, id);
+            nr = cap != NULL ? sa1_capture_records(cap, &recs) : 0u;
+            if (!held || m == 0u || nr == 0u) {
+                skipped++;
+                if (!first_bad[0]) {
+                    snprintf(first_bad, sizeof first_bad, "%s: held %d, motion %08X, %u records", e->name, held, (unsigned)m,
+                             (unsigned)nr);
+                }
+                sa1_character_emote_stop(ctx, id, SA1_EMOTE_STOP_NOW);
+                run(ctx, id, 4);
+                continue;
+            }
+            fk_walk(w, sa1ev_body(kind, e->object), -1, nd, &nn, 0);
+            fk_pose(w, nd, nn, m, q.frame, fk);
+            for (j = 0; j < nn; j++) {
+                const sa1_cap_rec *hit = NULL;
+                if (nd[j].model == 0u || (nd[j].flags & 0x8u)) {
+                    continue;
+                }
+                for (r = 0; r < nr && hit == NULL; r++) {
+                    if (SA1_CAP_IS_MODEL(recs[r].kind) && recs[r].sub == 0 && (recs[r].obj & 0x1FFFFFFFu) == nd[j].model) {
+                        hit = &recs[r];
+                    }
+                }
+                if (hit == NULL || !sa1_capture_world_matrix(hit, cap_m)) {
+                    continue;
+                }
+                if (firstn == 0xFFFFFFFFu) {
+                    firstn = j;
+                    memcpy(cap_first, cap_m, sizeof cap_m);
+                    continue;
+                }
+                if (fk_rel(cap_first, cap_m, rc) && fk_rel(fk[firstn], fk[j], rf)) {
+                    uint32_t t;
+                    for (t = 0; t < 12u; t++) {
+                        double d = fabs(rc[t] - rf[t]) / (t % 4u == 3u ? fmax(1.0, fabs(rf[t])) : 1.0);
+                        worst = d > worst ? d : worst;
+                    }
+                    cmp++;
+                }
+            }
+            cmp_total += cmp;
+            if (cmp >= 8u && worst <= 1e-4) {
+                same++;
+            } else if (!first_bad[0]) {
+                snprintf(first_bad, sizeof first_bad, "%s: %u of %u nodes compared, worst %.2e at frame %.2f", e->name,
+                         (unsigned)cmp, (unsigned)nn, worst, (double)q.frame);
+            }
+            if (worst > worst_all) {
+                worst_all = worst;
+                snprintf(worst_name, sizeof worst_name, "%s", e->name);
+            }
+            if (g_verbose) {
+                printf("  info  %s: %u nodes, %u compared, worst %.3e, frame %.2f\n", e->name, (unsigned)nn, (unsigned)cmp, worst,
+                       (double)q.frame);
+            }
+            sa1_character_emote_stop(ctx, id, SA1_EMOTE_STOP_NOW);
+            run(ctx, id, 4);
+        }
+        step++;
+        sa1_character_destroy(ctx, id);
+    }
+    CHECK(n == 30u && same == 30u, "%u of %u sampled entries' drawn node matrices equal the independent forward kinematics "
+          "within 1e-4 (%u node matrices compared, %u not held; worst %.2e, %s)%s%s", (unsigned)same, (unsigned)n,
+          (unsigned)cmp_total, (unsigned)skipped, worst_all, worst_name, first_bad[0] ? "; first: " : "", first_bad);
+}
+
 #define LIM_BRIDGE 2.0f        /* tests/anim_test.c LIM_EX_EDGE: the body's extents between two pairs */
 
 /* ---- T6 ev_bridges --------------------------------------------------------------------------------------------------------- */
@@ -3883,6 +4349,107 @@ static void t_ev_lift(sa1_context *ctx)
     sa1_character_destroy(ctx, ib);
 }
 
+/* ---- C1 ev_lift_tails (round 1.0.0-beta2, b2-gen; plan100b2/r2 section 3 C1): Tails' lifted poses on the floor ----------
+   The R1 verifier's own rule (sadc build/research/r100/r1-verify2/r1v2_lift.c), here as a test: in a Tails world with
+   SA1_COPT_EMOTE_LIFT on, the settled stand's lowest drawn point over 90 pairs (a whole tail cycle), then every entry the
+   table lifts (SA1_EMOTE_F_LIFTED) played looped at 1/64 with the default bridge for 120 pairs: its lowest drawn point over
+   pairs 30-119 lies within 0.10 of the stand's. Before C1 (8 stand pairs against 3 of the pose) 8 of the 13 sat 0.22-1.09
+   low (ev0007_2 -0.366, ev002a_1 -0.704, ev0031_1 -0.801, ev0031_3 -0.217, ev0035_3 -1.091, ev0039_2 -0.455, ev0168_3
+   -0.968, ev0169_2 -0.700: the verifier's numbers) */
+static void t_ev_lift_tails(sa1_context *ctx)
+{
+    static const char *const named[8] = { "ev0007_2", "ev002a_1", "ev0031_1", "ev0031_3", "ev0035_3", "ev0039_2", "ev0168_3",
+                                          "ev0169_2" };
+    const sa1ev_list *l = sa1ev_list_of(SA1_CHAR_TAILS);
+    sa1_character_id id = mk(ctx, SA1_CHAR_TAILS, 0.5f, 0);
+    uint32_t i, k, lifted = 0, ok_n = 0, named_ok = 0, named_n = 0, notplayed = 0;
+    float stand = 1e9f, worst = 0.0f;
+    char worst_name[16] = "", list[400] = "";
+    int q;
+    printf("== C1 ev_lift_tails: Tails' lifted poses lie on the floor (the verifier's rule: within 0.10 of the stand's lowest "
+           "drawn point over a whole tail cycle, at 1/64)\n");
+    if (!id || l == NULL) {
+        CHECK(0, "a Tails world and his list");
+        return;
+    }
+    sa1_character_set_option(ctx, id, SA1_COPT_EMOTE_LIFT, 1);
+    run(ctx, id, 40);
+    for (q = 0; q < 90; q++) {
+        body_t b;
+        tick(ctx, id, 0, 0, 0);
+        body(ctx, id, 1.0f, &b);
+        if (b.draws > 0u && b.lo < stand) {
+            stand = b.lo;
+        }
+    }
+    for (i = 0; i < l->count; i++) {
+        const sa1ev_entry *e = &l->e[i];
+        sa1_emote em;
+        sa1_status st = SA1_ERR_UNSUPPORTED;
+        float lo = 1e9f, dev;
+        int p, t, is_named = 0;
+        size_t ln;
+        if (!(e->flags & SA1_EMOTE_F_LIFTED)) {
+            continue;
+        }
+        lifted++;
+        for (k = 0; k < 8u; k++) {
+            is_named |= strcmp(named[k], e->name) == 0;
+        }
+        named_n += (uint32_t)is_named;
+        memset(&em, 0, sizeof em);
+        em.struct_size = sizeof em;
+        em.count = 1;
+        em.items[0].source = SA1_EMOTE_EVENT;
+        em.items[0].index = i;
+        em.items[0].play = SA1_EMOTE_PLAY_LOOP;
+        em.items[0].speed = 1.0f / 64.0f;
+        em.link = -1;
+        sa1_emote_event_load(ctx, SA1_CHAR_TAILS, i);
+        for (t = 0; t < 60; t++) {
+            st = sa1_character_emote(ctx, id, &em);
+            if (st != SA1_ERR_UNSUPPORTED) {
+                break;
+            }
+            tick(ctx, id, 0, 0, 0);
+        }
+        if (st != SA1_OK) {
+            notplayed++;
+            continue;
+        }
+        for (p = 0; p < 120; p++) {
+            body_t b;
+            tick(ctx, id, 0, 0, 0);
+            if (p >= 30) {
+                body(ctx, id, 1.0f, &b);
+                if (b.draws > 0u && b.lo < lo) {
+                    lo = b.lo;
+                }
+            }
+        }
+        dev = lo - stand;
+        if (fabsf(dev) <= 0.10f) {
+            ok_n++;
+            named_ok += (uint32_t)is_named;
+        }
+        if (fabsf(dev) > fabsf(worst)) {
+            worst = dev;
+            snprintf(worst_name, sizeof worst_name, "%s", e->name);
+        }
+        ln = strlen(list);
+        snprintf(list + ln, sizeof list - ln, "%s%s %+.3f", ln ? ", " : "", e->name, (double)dev);
+        sa1_character_emote_stop(ctx, id, SA1_EMOTE_STOP_NOW);
+        until_none(ctx, id, 30);
+        run(ctx, id, 6);
+    }
+    sa1_character_destroy(ctx, id);
+    NOTE("Tails' lifted entries, lowest point minus the stand's: %s", list);
+    CHECK(named_n == 8u && named_ok == 8u && ok_n == lifted && notplayed == 0u,
+          "the verifier's 8 (%u of %u) and all %u lifted entries (%u) within 0.10 of the stand's %.3f; worst %+.3f (%s); %u not "
+          "played", (unsigned)named_ok, (unsigned)named_n, (unsigned)lifted, (unsigned)ok_n, (double)stand, (double)worst,
+          worst_name, (unsigned)notplayed);
+}
+
 /* ---- round r1-fix-ev: --measure-lift FILE (not a test): the lift of the body the game draws -------------------------------
    The catalogue's lift came from rigid model points (the research's floor.py); the body the game draws is welded and wears
    the display's own models, and its lowest point lies higher (the verifier r1-verify-ev MEASURED EV0003 #2 floating 0.18-0.25
@@ -3915,6 +4482,14 @@ static sa1_status emote_ev_link0(sa1_context *ctx, sa1_character_id id, uint32_t
     return st;
 }
 
+/* round 1.0.0-beta2 (b2-gen, carry item C1): Tails' lowest drawn point is usually one of his two tails (archive 0, texture
+   16), which swing about 1 unit while he stands, so 8 pairs of his stand against 3 of a pose compared two arbitrary phases of
+   the swing (8 of his 13 lifted entries sat 0.22-1.09 low, the R1 verifier's r1v2_lift). His stand and each pose are
+   measured over a whole tail cycle instead: the least point over LIFT_CYCLE pairs each (the pose's from its LIFT_SKIP-th
+   pair at the queue head, the window the verifier's check reads). The other kinds keep 8 and 3 pairs */
+#define LIFT_CYCLE 90
+#define LIFT_SKIP  30
+
 static int measure_lift(sa1_context *ctx, const char *path)
 {
     FILE *f = fopen(path, "wb");
@@ -3928,15 +4503,33 @@ static int measure_lift(sa1_context *ctx, const char *path)
             sa1_version_string());
     fprintf(f, "# names only. drawn: kind, name, the settled stand's lowest drawn point and the animation's at frame 0 to about 0.2\n");
     fprintf(f, "# (SA1 units, below the drawn root), lift = max(0, stand - first) (tools/gen_emote_events.py uses it where the\n");
-    fprintf(f, "# research lifts the entry: travel and rise <= 2, a rigid lift > 0).\n");
-    fprintf(f, "@header\tdrawn\tkind\tname\tstand\tfirst\tlift\n");
-    for (k = 0; k < 6u; k++) {
-        int32_t kind = k_ev_want[k].kind;
+    fprintf(f, "# research lifts the entry: travel and rise <= 2, a rigid lift > 0). pairs (round 1.0.0-beta2, carry item C1): the\n");
+    fprintf(f, "# pairs each least point was taken over - Tails' stand and pose over a whole tail cycle (%d pairs; the pose from its\n",
+            LIFT_CYCLE);
+    fprintf(f, "# %d-th pair at the queue head), the other kinds 8 of the stand and the pose's first 3.\n", LIFT_SKIP);
+    fprintf(f, "@header\tdrawn\tkind\tname\tstand\tfirst\tlift\tpairs\n");
+    /* round 1.0.0-beta2 (b2-gen): Dr. Eggman's and Tikal's too once step E's gate lists them (their character sets are
+       loaded for --measure-lift: main); until then tools/gen_emote_events.py keeps the research's numbers for them */
+    for (k = 0; k < (et_listed() ? 8u : 6u); k++) {
+        int32_t kind = k < 6u ? k_ev_want[k].kind : k == 6u ? SA1_CHAR_EGGMAN : SA1_CHAR_TIKAL;
         const sa1ev_list *l = sa1ev_list_of(kind);
         sa1_character_id id = mk(ctx, kind, 0.5f, 0);
         body_t st;
+        const int cycle = kind == SA1_CHAR_TAILS;       /* C1 */
+        int want = cycle ? LIFT_CYCLE : 3, skip = cycle ? LIFT_SKIP : 0, used;
         run(ctx, id, 40);
         stand_low(ctx, id, &st);
+        if (cycle) {
+            int q;
+            for (q = 0; q < LIFT_CYCLE; q++) {
+                body_t b;
+                tick(ctx, id, 0, 0, 0);
+                body(ctx, id, 1.0f, &b);
+                if (b.draws > 0u && b.lo < st.lo) {
+                    st = b;
+                }
+            }
+        }
         for (i = 0; i < l->count; i++) {
             float lo = 1e9f;
             int p, got;
@@ -3948,7 +4541,7 @@ static int measure_lift(sa1_context *ctx, const char *path)
             }
             /* the first 3 pairs that draw the animation itself: the queue head is the slab's copy of it (segment 0x18, its
                nbFrame), at frame 0 to about 0.03 (1/64 of the cutscene's pace a pair) */
-            for (p = 0, got = 0; p < 30 && got < 3; p++) {
+            for (p = 0, got = 0, used = 0; p < (cycle ? 30 + skip + want : 30) && got < skip + want; p++) {
                 body_t b;
                 sa1g_world *w;
                 uint32_t m;
@@ -3958,18 +4551,21 @@ static int measure_lift(sa1_context *ctx, const char *path)
                 if (m == 0u || ((m >> 24) & 31u) != SA1G_SEG_EXT || rdx32(w, m + 4u) != l->e[i].frames) {
                     continue;
                 }
+                if (got++ < skip) {
+                    continue;
+                }
                 body(ctx, id, 1.0f, &b);
                 if (b.draws > 0u && b.lo < lo) {
                     lo = b.lo;
                 }
-                got++;
+                used++;
             }
-            if (got == 0) {
+            if (used == 0) {
                 bad++;
                 fprintf(f, "# %s %s: never drawn at the queue head\n", k_kinds[kind], l->e[i].name);
             } else {
-                fprintf(f, "drawn\t%d\t%s\t%.4f\t%.4f\t%.3f\n", (int)kind, l->e[i].name, (double)st.lo, (double)lo,
-                        (double)(st.lo - lo > 0.0f ? st.lo - lo : 0.0f));
+                fprintf(f, "drawn\t%d\t%s\t%.4f\t%.4f\t%.3f\t%d\n", (int)kind, l->e[i].name, (double)st.lo, (double)lo,
+                        (double)(st.lo - lo > 0.0f ? st.lo - lo : 0.0f), used);
                 n++;
             }
             sa1_character_emote_stop(ctx, id, SA1_EMOTE_STOP_NOW);
@@ -3998,9 +4594,12 @@ static const test_case k_tests[] = {
     { "groups", t_groups },       { "hold", t_hold },           { "hold_memcheck", t_hold_memcheck },
     { "hold_catalogue", t_hold_catalogue },
     /* round 100-EV (emotes_ev.md 10.1: T8 is the LIB gate's strict replays) */
+    { "et_catalogue", t_et_catalogue },  /* round 1.0.0-beta2 (b2-gen): 16.6 E1, step E */
     { "ev_catalogue", t_ev_catalogue }, { "ev_loader", t_ev_loader }, { "ev_play_all", t_ev_play_all },
     { "ev_identity", t_ev_identity },   { "ev_copy", t_ev_copy },     { "ev_bridges", t_ev_bridges },
+    { "ev_matrix", t_ev_matrix },     /* round 1.0.0-beta2 (b2-gen): C4, 10.1's T5 */
     { "ev_follower", t_ev_follower },   { "ev_lift", t_ev_lift },
+    { "ev_lift_tails", t_ev_lift_tails },  /* round 1.0.0-beta2 (b2-gen): C1 */
 };
 
 static int selected(const char *only, const char *name)
@@ -4073,6 +4672,9 @@ int main(int argc, char **argv)
     lo.struct_size = sizeof lo;
     lo.characters = (1u << SA1_CHAR_SONIC) | (1u << SA1_CHAR_TAILS) | (1u << SA1_CHAR_KNUCKLES) | (1u << SA1_CHAR_AMY) |
                     (1u << SA1_CHAR_GAMMA) | (1u << SA1_CHAR_BIG) | (1u << SA1_CHAR_SUPER_SONIC);
+    if (g_lift_out != NULL && et_listed()) {
+        lo.characters |= (1u << SA1_CHAR_EGGMAN) | (1u << SA1_CHAR_TIKAL);     /* round 1.0.0-beta2: measure_lift */
+    }
     lo.flags = SA1_LOAD_DEFAULT | SA1_LOAD_SUPER_FORMS;
     st = sa1_load_disc(ctx, g_gdi, &lo);
     if (SA1_FAILED(st)) {

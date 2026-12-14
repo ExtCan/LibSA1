@@ -36,6 +36,8 @@
 #include "sa1_skin.h"
 #include "sa1_skin_file.h"
 #include "sa1_skin_stitch.h"
+#include "sa1_skin_super.h"     /* 1.0.0-beta2: beta 1c's numbers (of_1c) */
+#include "sa1_skin_parts.h"
 
 static sa1_context *g_ctx;
 static uint32_t g_program_opened, g_program_seen, g_program_refused, g_opened, g_opened_model;
@@ -1433,6 +1435,217 @@ static const char *const k_role[SA1_SKIN_ROLES] = { "body", "curled", "ball", "r
                                                      "other" };
 static const char *const k_told[3] = { "by measure", "by the data INI's items", "by file order" };
 
+/* ---- OF, 1.0.0-beta2 (lane b2-1c-lib; build/research/plan100b2/1c/section.md 4.1 step 5): beta 1c's numbers of the folder, numbers only -------------------
+ * The kept extra trees (gsa1_100_skins.md 3.12, 3.15; D-1c-5), the Super counts and whether it turns Super, the upgrade fits (R-U1 / R-U2), the aura file, the
+ * quills' load check; then, in a second context loaded with SA1_LOAD_SUPER_FORMS, a scripted Super run (the transformation in a jump, a stand, a run, a jump, the
+ * order back) of a General world wearing the skin beside a plain General Sonic in lockstep (the same input: the world is the same): per drawn row the skin's lowest
+ * point and height against the game's Super body's; and a plain world with the upgrades' flags and the quills bit, a charged spin dash: what the frame read-out
+ * says of the upgrades shown, the aura passes and the quills. No NaN; nothing written; no program file opened */
+static void flags_on(sa1_character_id id)
+{
+    static const uint32_t fl[2] = { 0x8Du, 0x8Eu };     /* the upgrades' flags (tests/skinfile_test.c flags_on) */
+    struct sa1g_world *w = sa1_character_world(g_ctx, id);
+    int k;
+    for (k = 0; w != NULL && k < 2; k++) {
+        uint32_t a = 0x8C799920u + fl[k], word = a & ~3u, v = 0, sh = 8u * (a & 3u);
+        sa1g_world_rd32(w, word, &v);
+        v = (v & ~(0xFFu << sh)) | (1u << sh);
+        sa1g_world_wr32(w, word, v);
+    }
+}
+
+static sa1_status of_create_super(const sa1_skin_desc *skin, sa1_character_id *id)
+{
+    sa1_character_desc d;
+    memset(&d, 0, sizeof d);
+    d.struct_size = sizeof d;
+    d.kind = SA1_CHAR_SONIC;
+    d.flags = SA1_CREATE_WORLD | SA1_CREATE_SUPER_CAPABLE | SA1_CREATE_SUPER | SA1_CREATE_START_RINGS | (skin != NULL ? SA1_CREATE_SKIN : 0u);
+    d.super_flags = SA1_SUPER_GENERAL;
+    d.start_rings = 50;
+    d.position[2] = 40.0f;
+    d.skin = skin;
+    *id = 0;
+    return sa1_character_create_ex(g_ctx, &d, id);
+}
+
+static void of_1c(const char *gdi, const sa1_skin_desc *d, const sa1_skin_report *rep)
+{
+    static const char *const k_xt[SK_XTREES] = { "super body", "super ball", "aura", "ring", "right shoe", "left shoe", "head" };
+    static const char *const k_upg[4] = { "none", "partial", "full", "auto" };
+    static const char *const k_piece[4] = { "plain", "its own (hide part)", "its own (file)", "the game's" };
+    const sk_file *f = sa1k_test_file_of(g_ctx, d->id);
+    sa1_context *ctx1 = g_ctx, *ctx2 = NULL;
+    sa1_host h;
+    sa1_load_options lo;
+    sa1_coords co;
+    sk_parts_info pi;
+    uint32_t k, nan = 0;
+    if (f == NULL) {
+        printf("OF beta 1c: the skin is not loaded\n");
+        return;
+    }
+    printf("OF beta 1c: extra trees kept (window %u of %u bytes; dropped %u):", (unsigned)f->block_size, (unsigned)SK_FILE_WINDOW_SIZE, (unsigned)f->xtrees_dropped);
+    for (k = 0; k < SK_XTREES; k++) {
+        if (f->have_xtree[k]) {
+            printf(" %s (file %u, %u parts)", k_xt[k], (unsigned)f->xtree[k].file, (unsigned)f->xtree[k].num_parts);
+        }
+    }
+    printf("\n");
+    printf("OF beta 1c Super: body %u parts, %u points, %u triangles, ball %u triangles; the disc's heads rise %.1f (Sonic) and %.1f (Super); it %s; super_glow %s\n",
+           (unsigned)rep->super_parts, (unsigned)rep->super_points, (unsigned)rep->super_triangles, (unsigned)rep->super_ball_triangles, (double)rep->disc_head_rise[0],
+           (double)rep->disc_head_rise[1], sk_super_capable(f) ? "turns Super" : "does not turn Super", f->have_super_glow ? "given" : "not given");
+    sk_parts_get_info(f->px, &pi);
+    printf("OF beta 1c upgrades: the word %s, drawn as %s; own %X, fits %X; distances ring %.3f, right shoe %.3f, left shoe %.3f; swaps that agree %u\n",
+           k_upg[f->upgrades & 3u], k_upg[rep->upgrades_drawn & 3u], (unsigned)rep->upg_own, (unsigned)rep->upg_fit, (double)rep->upg_dist[0], (double)rep->upg_dist[1],
+           (double)rep->upg_dist[2], (unsigned)pi.swaps_ok);
+    for (k = 0; k < SK_PARTS_SWAPS; k++) {
+        sk_parts_swap sw;
+        if (f->px != NULL && sk_parts_test_swap(f->px, k, &sw)) {
+            uint32_t c = sk_parts_choice(&sw, f->upgrades, 0u);
+            printf("  swap %u: agrees %d, point %d, first %d (%u indices), hide node %d, file tree %d, fits %d (%.3f units, %.1f %%): %s\n", (unsigned)k, sw.ok, sw.point,
+                   sw.first, (unsigned)sw.count, sw.hide_node, sw.file_tree, sw.fits, sw.dist, 100.0 * sw.share, c < 4u ? k_piece[c] : "?");
+        }
+    }
+    printf("OF beta 1c aura: told %u parts, %u triangles; drawn in a pass %u parts, %u triangles (0: the shells)\n", (unsigned)rep->aura_parts, (unsigned)rep->aura_triangles,
+           (unsigned)pi.aura_parts, (unsigned)pi.aura_triangles);
+    printf("OF beta 1c quills: head %u points, %u behind the game's line (%.1f %%), reach %.3f against Sonic's %.3f, the load check %s\n", (unsigned)pi.quills_points,
+           (unsigned)pi.quills_moved, 100.0 * (double)pi.quills_share, (double)pi.quills_reach, (double)pi.quills_reach_sonic, pi.quills_ok ? "passed" : "not passed");
+    /* the second context, with the Super forms */
+    sa1_host_defaults(&h);
+    h.log = log_cb;
+    h.log_level = SA1_LOG_WARN;
+    if (sa1_init(&h, &ctx2) != SA1_OK) {
+        printf("OF beta 1c: a second context could not be made\n");
+        return;
+    }
+    g_ctx = ctx2;
+    memset(&co, 0, sizeof co);
+    co.struct_size = sizeof co;
+    sa1_coords_preset(SA1_COORDS_PRESET_SOURCE, &co);
+    sa1_set_coords(g_ctx, &co);
+    memset(&lo, 0, sizeof lo);
+    lo.struct_size = sizeof lo;
+    lo.characters = 1u << SA1_CHAR_SONIC;
+    lo.flags = SA1_LOAD_DEFAULT | SA1_LOAD_SUPER_FORMS;
+    if (SA1_FAILED(sa1_load_disc(g_ctx, gdi, &lo)) || scene_flat() != 0) {
+        printf("OF beta 1c: the Super forms' load: %s\n", sa1_last_error(g_ctx));
+    } else {
+        sa1_character_id ss = 0, sp = 0, sq = 0;
+        sa1_status st = of_create_super(d, &ss);
+        if (st != SA1_OK) {
+            printf("OF beta 1c Super run: the skin's General world is refused: %s (%s)\n", sa1_status_string(st), sa1_last_error(g_ctx));
+        } else if (of_create_super(NULL, &sp) != SA1_OK) {
+            printf("OF beta 1c Super run: the plain General world: %s\n", sa1_last_error(g_ctx));
+        } else {
+            enum { OF_ROWS = 160 };
+            static uint32_t rn[OF_ROWS];
+            static double rd[OF_ROWS], rdmax[OF_ROWS], rh[OF_ROWS];
+            uint32_t arch = 0, super_pairs = 0, super_tris_max = 0, pairs_super_world = 0;
+            int p;
+            memset(rn, 0, sizeof rn);
+            memset(rd, 0, sizeof rd);
+            memset(rdmax, 0, sizeof rdmax);
+            memset(rh, 0, sizeof rh);
+            sa1_character_skin_archive(g_ctx, ss, &arch);
+            sa1_character_set_option(g_ctx, ss, SA1_COPT_SKIN_ANIM, (int32_t)(SA1_SKIN_ANIM_GLOW | SA1_SKIN_ANIM_GLOW_GAME));
+            for (p = 0; p < 460; p++) {
+                float sy = (p >= 150 && p < 300) ? 1.0f : 0.0f;
+                uint32_t b = ((p >= 40 && p < 48) || (p >= 300 && p < 308)) ? SA1_BUTTON_JUMP : 0u;
+                const sa1_render *rs = NULL, *rp = NULL;
+                double ls, hs, lp, hp;
+                sa1_state_ex xs;
+                sa1_skin_frame_info fi;
+                if (p == 44) {
+                    sa1_character_order(g_ctx, ss, SA1_ORDER_SUPER);
+                    sa1_character_order(g_ctx, sp, SA1_ORDER_SUPER);
+                }
+                if (p == 400) {
+                    sa1_character_order(g_ctx, ss, SA1_ORDER_NORMAL);
+                    sa1_character_order(g_ctx, sp, SA1_ORDER_NORMAL);
+                }
+                tick(ss, sy, b);
+                tick(sp, sy, b);
+                memset(&xs, 0, sizeof xs);
+                xs.struct_size = sizeof xs;
+                sa1_character_state_ex(g_ctx, ss, &xs);
+                pairs_super_world += (xs.flags & SA1_STATE_SUPER) != 0u;
+                memset(&fi, 0, sizeof fi);
+                fi.struct_size = sizeof fi;
+                if (sa1_character_skin_frame(g_ctx, ss, &fi) == SA1_OK && fi.super_pair) {
+                    super_pairs++;
+                    if (fi.triangles > super_tris_max) {
+                        super_tris_max = fi.triangles;
+                    }
+                }
+                sa1_character_render(g_ctx, ss, 1.0f, &rs);
+                sa1_character_render(g_ctx, sp, 1.0f, &rp);
+                z_range(rs, (int32_t)arch, &ls, &hs, &nan);
+                z_range(rp, -1, &lp, &hp, &nan);
+                if (ls < 1e29 && lp < 1e29 && hs > ls && hp > lp && xs.action >= 0 && xs.action < OF_ROWS) {
+                    double dd = ls - lp;
+                    rn[xs.action]++;
+                    rd[xs.action] += dd;
+                    if (fabs(dd) > rdmax[xs.action]) {
+                        rdmax[xs.action] = fabs(dd);
+                    }
+                    rh[xs.action] += (hs - ls) / (hp - lp);
+                }
+            }
+            printf("OF beta 1c Super run (460 pairs: the order in a jump, a stand, a run, a jump, the order back): %u pairs Super in the world, %u Super pairs drawn "
+                   "by the skin (up to %u of its triangles a pair)\n", (unsigned)pairs_super_world, (unsigned)super_pairs, (unsigned)super_tris_max);
+            for (k = 0; k < OF_ROWS; k++) {
+                if (rn[k] != 0u) {
+                    printf("  row %u: %u pairs; the skin's lowest point against the game's own %+.3f on average (at most %.3f); its height %.3f of the game's\n",
+                           (unsigned)k, (unsigned)rn[k], rd[k] / rn[k], rdmax[k], rh[k] / rn[k]);
+                }
+            }
+            sa1_character_destroy(g_ctx, ss);
+            sa1_character_destroy(g_ctx, sp);
+        }
+        /* a plain world with the upgrades' flags and the quills bit: a charged spin dash, a run, a jump */
+        if (create(d, &sq) == SA1_OK) {
+            uint32_t up_shown = 0, up_own = 0, up_game = 0, up_plain = 0, au_passes = 0, au_parts = 0, q_found = 0, q_moved = 0;
+            float q_far = 0.0f;
+            int p;
+            flags_on(sq);
+            sa1_character_set_option(g_ctx, sq, SA1_COPT_SKIN_ANIM, (int32_t)(SA1_SKIN_ANIM_GLOW | SA1_SKIN_ANIM_GLOW_GAME | SA1_SKIN_ANIM_QUILLS));
+            for (p = 0; p < 360; p++) {
+                float sy = (p >= 150 && p < 330) ? 1.0f : 0.0f;
+                uint32_t b = (p >= 30 && p < 140) ? SA1_BUTTON_ACTION : (((p >= 300 && p < 308)) ? SA1_BUTTON_JUMP : 0u);
+                sa1_skin_frame_info fi;
+                const sa1_render *rq = NULL;
+                double l, hh;
+                tick(sq, sy, b);
+                memset(&fi, 0, sizeof fi);
+                fi.struct_size = sizeof fi;
+                if (sa1_character_skin_frame(g_ctx, sq, &fi) == SA1_OK) {
+                    up_shown |= fi.upg_shown;
+                    up_own |= fi.upg_own_drawn;
+                    up_game |= fi.upg_game_drawn;
+                    up_plain |= fi.upg_plain;
+                    au_passes = fi.aura_passes > au_passes ? fi.aura_passes : au_passes;
+                    au_parts = fi.aura_parts > au_parts ? fi.aura_parts : au_parts;
+                    q_found += fi.quills_found != 0u;
+                    q_moved = fi.quills_moved > q_moved ? fi.quills_moved : q_moved;
+                    q_far = fi.quills_largest > q_far ? fi.quills_largest : q_far;
+                }
+                sa1_character_render(g_ctx, sq, 1.0f, &rq);
+                z_range(rq, -2, &l, &hh, &nan);
+            }
+            printf("OF beta 1c plain world with the upgrades' flags and the quills bit (360 pairs, a charged spin dash): upgrades shown %X, as own pieces %X, as the game's "
+                   "%X, plain %X; aura passes up to %u, aura parts up to %u; the head step found in %u pairs, up to %u points moved, the largest by %.3f units\n",
+                   (unsigned)up_shown, (unsigned)up_own, (unsigned)up_game, (unsigned)up_plain, (unsigned)au_passes, (unsigned)au_parts, (unsigned)q_found,
+                   (unsigned)q_moved, (double)q_far);
+            sa1_character_destroy(g_ctx, sq);
+        }
+    }
+    sa1_skin_release(g_ctx, d->id);
+    sa1_shutdown(ctx2);
+    g_ctx = ctx1;
+    printf("OF beta 1c: non-finite coordinates %u\n", (unsigned)nan);
+}
+
 int main(int argc, char **argv)
 {
     const char *folder = NULL, *gdi = NULL;
@@ -1528,7 +1741,8 @@ int main(int argc, char **argv)
 #endif
     }
     printf("OF the skin: body %u parts, %u points, %u triangles; ball %u triangles; curled %u parts (%u triangles); super body %u parts, %u triangles, super ball %u "
-           "triangles (beta 1c draws them); aura %u parts, %u triangles (beta 1c); head file used %u; the most drawn points in one 0.02-unit cell %u; roles drawn %X, "
+           "triangles (drawn while Super: OF beta 1c below); aura %u parts, %u triangles (its passes: OF beta 1c below); head file used %u; the most drawn points in "
+           "one 0.02-unit cell %u; roles drawn %X, "
            "unused %X; the disc's own head rise %.1f\n", (unsigned)rep->parts, (unsigned)rep->points, (unsigned)rep->triangles, (unsigned)rep->ball_triangles,
            (unsigned)rep->curled_parts, (unsigned)rep->curled_triangles, (unsigned)rep->super_parts, (unsigned)rep->super_triangles,
            (unsigned)rep->super_ball_triangles, (unsigned)rep->aura_parts, (unsigned)rep->aura_triangles, (unsigned)rep->head_used, (unsigned)rep->cell_points,
@@ -1728,6 +1942,7 @@ int main(int argc, char **argv)
            height_s > 0.0 ? 100.0 * (height_f - height_s) / height_s : 0.0, open_rigid, (unsigned)sealed_max, (unsigned)nan);
     of_report();
     of_real_report();
+    of_1c(gdi, &d, rep);    /* 1.0.0-beta2 (lane b2-1c-lib) */
     sa1_character_destroy(g_ctx, sk);
     sa1_character_destroy(g_ctx, sr);
     sa1_character_destroy(g_ctx, so);

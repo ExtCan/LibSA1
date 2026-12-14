@@ -27,6 +27,8 @@
 #include "sa1_skin_file.h"
 #include "sa1_mdlfile.h"
 #include "sa1_skin_pics.h"
+#include "sa1_skin_super.h"     /* 1.0.0-beta2: beta 1c's two lanes (b2-1c-super, b2-1c-parts): the hooks table below */
+#include "sa1_skin_parts.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -47,6 +49,10 @@
 #define SK_EVAL_AGREE   0.5         /* (b): degrees the private evaluation may differ from the world's drawn turns */
 
 const sk_file_hooks sk_file_hooks_none = { NULL, NULL, NULL, NULL, NULL };
+/* 1.0.0-beta2 (lane b2-1c-lib): every file skin's table, the two lanes' functions (sa1_skin_super.h, sa1_skin_parts.h). Each answers "nothing" (never a Super pair,
+   the plain parts, no piece, the shells, the model's head) while its load answer (sk_file.sx / px) or its wearer's (sk_fchar.sxc / pxc) is NULL, so a skin beta
+   1b2 drew is drawn the same (SF17) */
+static const sk_file_hooks sk_file_hooks_1c = { sk_super_pair, sk_parts_upgrades, sk_parts_aura, sk_parts_quills, sk_parts_pieces };
 
 /* ---- the address windows (sa1_skin_file.h) --------------------------------------------------------------------------------------------------------- */
 static const uint32_t k_windows[16] = {
@@ -1008,6 +1014,8 @@ typedef struct sk_fwork {
     int32_t agrees;
     uint32_t va, vo, vx;            /* votes: items naming its root as an animation's object, as an object, anything else of it */
     int32_t kept, tree;             /* kept as SK_TREE_* */
+    int32_t xt;                     /* 1.0.0-beta2: kept as the extra tree SK_XT_*, -1: not */
+    uint32_t xoff;                  /* ... its image's offset in sk_file.block */
 } sk_fwork;
 
 /* the votes' order of two files of one class (more first), then the host's order */
@@ -1447,6 +1455,16 @@ void sk_file_free(sa1_context *ctx, sk_file *f)
     for (i = 0; i < SK_TREES; i++) {
         sk_tree_free(ctx, &f->tree[i]);
     }
+    /* 1.0.0-beta2: the two lanes' load answers, then the extra trees */
+    if (f->sx != NULL) {
+        sk_super_free(ctx, f->sx);
+    }
+    if (f->px != NULL) {
+        sk_parts_free(ctx, f->px);
+    }
+    for (i = 0; i < SK_XTREES; i++) {
+        sk_tree_free(ctx, &f->xtree[i]);
+    }
     sa1k_pics_free(ctx, f->pics);
     sa1_mem_free(ctx, f->block);
     sa1_mem_free(ctx, f);
@@ -1833,6 +1851,117 @@ static void sk_need_of(const sa1m_file *m, const sk_tree *t, sa1k_pics_need *nee
     }
 }
 
+/* 1.0.0-beta2 (b2-1c-lib): the texture numbers node i's model of m uses, into set `set` of need (sk_need_of's rule for one node, any set); and a tree's parts */
+static void sk_need_of_model(const sa1m_file *m, uint32_t node, sa1k_pics_need *need, uint32_t set)
+{
+    const sa1m_model *md = m != NULL ? sk_model_of(m, node) : NULL;
+    uint32_t k, j;
+    if (md == NULL || set >= SA1_SKIN_SETS) {
+        return;
+    }
+    for (k = 0; k < 8u; k++) {
+        uint32_t bits = md->texbits[k];
+        for (j = 0; j < 32u; j++) {
+            if (bits & (1u << j)) {
+                uint32_t num = 32u * k + j;
+                need->used[set][num >> 3] |= (uint8_t)(1u << (num & 7u));
+            }
+        }
+    }
+}
+
+static void sk_need_of_set(const sa1m_file *m, const sk_tree *t, sa1k_pics_need *need, uint32_t set)
+{
+    uint32_t p;
+    for (p = 0; p < t->num_parts; p++) {
+        sk_need_of_model(m, t->part_node[p], need, set);
+    }
+}
+
+/* 1.0.0-beta2 (b2-1c-lib): 3.4's head rise (EQ, degrees) of charset object obj at its rest, as sk_base_init measures Sonic's body: the mean of node 22's points
+   ahead of the neck (node 12's place) against it. 0: no such object or head (the report's disc_head_rise[1], the disc's Super body) */
+static double sk_obj_head_rise(sa1_context *ctx, const sa1_charset *cs, int32_t obj)
+{
+    const sa1_object *o;
+    sa1_instance inst;
+    double eq = 0.0;
+    if (cs == NULL || obj < 0 || (uint32_t)obj >= cs->objects.count) {
+        return 0.0;
+    }
+    o = &SA1_VEC(cs->objects, sa1_object)[obj];
+    if (o->num_nodes <= 22u || o->nodes[22].model < 0 || (uint32_t)o->nodes[22].model >= cs->models.count) {
+        return 0.0;
+    }
+    memset(&inst, 0, sizeof inst);
+    inst.kind = SA1_CHAR_SONIC;
+    if (sa1_instance_alloc(ctx, cs, &inst) != SA1_OK) {
+        return 0.0;
+    }
+    if (sa1_pose_evaluate(ctx, cs, &inst, obj, -1, 0.0f, SA1_POSE_MODEL_SPACE | SA1_POSE_NO_WELD) == SA1_OK) {
+        const sa1_model *md = &SA1_VEC(cs->models, sa1_model)[o->nodes[22].model];
+        double neck[3], head[3] = { 0.0, 0.0, 0.0 }, m[12];
+        uint32_t v, nh = 0;
+        int k;
+        neck[0] = inst.node_mtx[12u * 12u + 3u];
+        neck[1] = inst.node_mtx[12u * 12u + 7u];
+        neck[2] = inst.node_mtx[12u * 12u + 11u];
+        for (k = 0; k < 12; k++) {
+            m[k] = inst.node_mtx[12u * 22u + (uint32_t)k];
+        }
+        for (v = 0; md->points != NULL && v < md->num_points; v++) {
+            double p[3], w[3];
+            p[0] = md->points[3u * v];
+            p[1] = md->points[3u * v + 1u];
+            p[2] = md->points[3u * v + 2u];
+            m34_point(m, p, w);
+            if (w[0] > neck[0]) {
+                head[0] += w[0];
+                head[1] += w[1];
+                head[2] += w[2];
+                nh++;
+            }
+        }
+        if (nh != 0u) {
+            double dx = head[0] / nh - neck[0], dy = head[1] / nh - neck[1], dz = head[2] / nh - neck[2];
+            eq = atan2(dy, sqrt(dx * dx + dz * dz)) * 180.0 / SK_PI;
+        }
+    }
+    sa1_instance_free(ctx, &inst);
+    return eq;
+}
+
+/* 1.0.0-beta2 (b2-1c-lib): the base's Super body and Super ball in the charset, as general_drawn knows them (sa1_character.c: the actions whose object is the
+   world's 0x0C909D2C / 0x0C90BD04; loaded with SA1_LOAD_SUPER_FORMS only), and the Super ball's model */
+#define SK_SUPER_BODY_ADDR 0x0C909D2Cu
+#define SK_SUPER_BALL_ADDR 0x0C90BD04u
+static void sk_super_objs(const sa1_charset *cs, sk_file *f)
+{
+    uint32_t k, i;
+    f->super_obj = f->super_ball_obj = -1;
+    f->super_ball_model = 0u;
+    for (k = 0; cs != NULL && k < cs->num_actions; k++) {
+        const sa1_action *x = &cs->actions[k];
+        if (x->status != SA1_ACTION_OK || x->object < 0 || (uint32_t)x->object >= cs->objects.count) {
+            continue;
+        }
+        if (f->super_obj < 0 && (x->object_addr & 0x1FFFFFFFu) == (SK_SUPER_BODY_ADDR & 0x1FFFFFFFu)) {
+            f->super_obj = x->object;
+        }
+        if (f->super_ball_obj < 0 && (x->object_addr & 0x1FFFFFFFu) == (SK_SUPER_BALL_ADDR & 0x1FFFFFFFu)) {
+            f->super_ball_obj = x->object;
+        }
+    }
+    if (f->super_ball_obj >= 0) {
+        const sa1_object *o = &SA1_VEC(cs->objects, sa1_object)[f->super_ball_obj];
+        for (i = 0; i < o->num_nodes; i++) {
+            if (o->nodes[i].model >= 0 && (uint32_t)o->nodes[i].model < cs->models.count) {
+                f->super_ball_model = SA1_VEC(cs->models, sa1_model)[o->nodes[i].model].addr & 0x1FFFFFFFu;
+                break;
+            }
+        }
+    }
+}
+
 sa1_status sk_file_load(sa1_context *ctx, const sa1_skin_desc *d, uint32_t slot, int keep, sa1_skin_report *rep_out, sk_file **out)
 {
     const sa1_skin_file_desc *fd;
@@ -1849,6 +1978,7 @@ sa1_status sk_file_load(sa1_context *ctx, const sa1_skin_desc *d, uint32_t slot,
     double scale;
     char ident[SA1_SKIN_ID_MAX + 8];
     char nb[SA1M_NAME_LOG + 8];
+    uint32_t xdrop = 0, xneed = 0;      /* 1.0.0-beta2 (D-1c-5): the extra trees dropped (the window), and their bytes */
     if (out != NULL) {
         *out = NULL;
     }
@@ -2019,6 +2149,71 @@ sa1_status sk_file_load(sa1_context *ctx, const sa1_skin_desc *d, uint32_t slot,
                                                                   (unsigned)SK_FILE_WINDOW_SIZE));
         goto done;
     }
+    /* 1.0.0-beta2 (lane b2-1c-lib, D-1c-5): the extra trees, placed after the beta 1b ones in the host's order (so every beta 1b2 tree keeps its addresses): the
+       SUPER_BODY, the SUPER_BALL, the AURA, the RING, the SHOES (right or left by the nearer of the base's two worn shoes; a second of one side takes the other),
+       and the HEAD file always (the quills' original; a second copy when it is also beta 1b's SK_TREE_HEAD). When they would pass the slot's window they are all
+       dropped with one line: the skin stays wearable as beta 1b2 drew it, and never turns Super (a skin beta 1b2 accepted is never refused for them) */
+    {
+        uint32_t xoff = off;
+        int32_t taken[SK_XTREES];
+        double llo[3], lhi[3];
+        int have_l = b->shoe_obj[1] >= 0 && sk_cs_object(ctx, b->cs, b->shoe_obj[1], llo, lhi, NULL, NULL, NULL, NULL) == SA1_OK;
+        for (k = 0; k < SK_XTREES; k++) {
+            taken[k] = -1;
+        }
+        for (i = 0; i < n; i++) {
+            int32_t x = -1;
+            w[i].xt = -1;
+            if (w[i].m == NULL || !w[i].have_t) {
+                continue;
+            }
+            switch (w[i].role) {
+            case SA1_SKIN_ROLE_SUPER_BODY: x = (int32_t)SK_XT_SUPER_BODY; break;
+            case SA1_SKIN_ROLE_SUPER_BALL: x = (int32_t)SK_XT_SUPER_BALL; break;
+            case SA1_SKIN_ROLE_AURA:       x = (int32_t)SK_XT_AURA; break;
+            case SA1_SKIN_ROLE_RING:       x = (int32_t)SK_XT_RING; break;
+            case SA1_SKIN_ROLE_HEAD:       x = (int32_t)SK_XT_HEAD; break;
+            case SA1_SKIN_ROLE_SHOES: {
+                double dr = 0.0, dl = 1e30;
+                uint32_t a;
+                for (a = 0; a < 3u; a++) {
+                    double c = 0.5 * (w[i].ms.lo[a] + w[i].ms.hi[a]);
+                    dr += fabs(c - 0.5 * (b->shoe_lo[a] + b->shoe_hi[a]));
+                }
+                if (have_l) {
+                    dl = 0.0;
+                    for (a = 0; a < 3u; a++) {
+                        dl += fabs(0.5 * (w[i].ms.lo[a] + w[i].ms.hi[a]) - 0.5 * (llo[a] + lhi[a]));
+                    }
+                }
+                x = (int32_t)(dl < dr ? SK_XT_SHOE_L : SK_XT_SHOE_R);
+                if (taken[x] >= 0) {
+                    x = x == (int32_t)SK_XT_SHOE_R ? (int32_t)SK_XT_SHOE_L : (int32_t)SK_XT_SHOE_R;
+                }
+                break;
+            }
+            default:
+                break;
+            }
+            if (x >= 0 && taken[x] < 0) {
+                taken[x] = (int32_t)i;
+                w[i].xt = x;
+                w[i].xoff = xoff;
+                xoff += (w[i].m->size + 15u) & ~15u;
+            }
+        }
+        if (xoff > SK_FILE_WINDOW_SIZE) {
+            for (i = 0; i < n; i++) {
+                w[i].xt = -1;
+            }
+            xdrop = 1;
+            sa1_log(ctx, SA1_LOG_WARN, "skin %s: its Super Sonic, upgrade, aura and head files would make %u bytes; %u are read: they are left out (drawn as "
+                    "before, it does not turn Super)", ident, (unsigned)xoff, (unsigned)SK_FILE_WINDOW_SIZE);
+        } else {
+            xneed = xoff - off;
+            off = xoff;
+        }
+    }
     f = (sk_file *)sa1_mem_alloc(ctx, sizeof *f);
     if (f == NULL) {
         st = SA1_ERR_OUT_OF_MEMORY;
@@ -2029,13 +2224,34 @@ sa1_status sk_file_load(sa1_context *ctx, const sa1_skin_desc *d, uint32_t slot,
     f->block_size = off;
     f->block = (uint8_t *)sa1_mem_alloc(ctx, off != 0u ? off : 16u);
     f->scale = scale;
-    f->hooks = &sk_file_hooks_none;
+    f->hooks = &sk_file_hooks_1c;       /* 1.0.0-beta2 (b2-1c-lib): beta 1c's hooks (beta 1b: sk_file_hooks_none) */
+    f->xtrees_dropped = xdrop;
     f->glow_rgb[0] = d->glow_rgb[0];
     f->glow_rgb[1] = d->glow_rgb[1];
     f->glow_rgb[2] = d->glow_rgb[2];
     f->glow_inflate = d->glow_inflate;
     memcpy(f->bt, b->bt, sizeof f->bt);
     f->ball_obj = b->ball_obj;
+    sk_super_objs(b->cs, f);            /* 1.0.0-beta2 (b2-1c-lib): the base's Super body and ball, the desc's upgrades and super_glow */
+    f->upgrades = fd->upgrades;
+#if defined(SA1_API_SKIN_SUPER)
+    if (fd->struct_size >= offsetof(sa1_skin_file_desc, super_glow_rgb) + sizeof fd->super_glow_rgb) {
+        int ok = 1, any = 0;
+        for (k = 0; k < 3u; k++) {
+            float c = fd->super_glow_rgb[k];
+            ok &= sa1_finite(c) && c >= 0.0f && c <= 1.0f;
+            any |= c != 0.0f;       /* a negative or NaN component is "given" too, so it is refused with the line below */
+        }
+        if (ok && any) {
+            for (k = 0; k < 3u; k++) {
+                f->super_glow_rgb[k] = (double)fd->super_glow_rgb[k];
+            }
+            f->have_super_glow = 1;
+        } else if (any) {
+            sa1_log(ctx, SA1_LOG_WARN, "skin %s: super_glow_rgb is not 0 to 1: the Super form's own glow", ident);
+        }
+    }
+#endif
     m34_inv(b->ball_rest, f->ball_rest_inv);
     if (!b->has_ball) {
         memset(f->ball_rest_inv, 0, sizeof f->ball_rest_inv);
@@ -2104,12 +2320,91 @@ sa1_status sk_file_load(sa1_context *ctx, const sa1_skin_desc *d, uint32_t slot,
             goto done;
         }
     }
+    /* 1.0.0-beta2 (lane b2-1c-lib, D-1c-5): the extra trees at their places, each with its glow shells; the SUPER_BODY also with its own stitch tables by beta
+       1b2's rules (its parts' triangles and the base's weld list: the Super tree has Sonic's numbering, gsa1_100_jitter.md 4.6). An extra file that does not
+       relocate or build is left out with one line (never a refusal); only memory fails the load */
+    for (i = 0; i < n; i++) {
+        sk_tree *t;
+        uint32_t p, dropped = 0, xt;
+        if (w[i].xt < 0) {
+            continue;
+        }
+        xt = (uint32_t)w[i].xt;
+        t = &f->xtree[xt];
+        st = sa1m_relocate(w[i].m, base + w[i].xoff, base + SK_FILE_WINDOW_SIZE);
+        if (st == SA1_OK) {
+            memcpy(f->block + w[i].xoff, w[i].m->image, w[i].m->size);
+            st = sk_tree_build(ctx, w[i].m, w[i].role, i, t);
+        }
+        if (st == SA1_OK) {
+            t->block_off = w[i].xoff;
+            for (p = 0; p < t->num_parts; p++) {
+                if (t->part_pts[p] != NULL) {
+                    t->part_pts[p] = f->block + w[i].xoff + (uint32_t)(t->part_pts[p] - w[i].m->image);
+                }
+                if (t->part_nrm[p] != NULL) {
+                    t->part_nrm[p] = f->block + w[i].xoff + (uint32_t)(t->part_nrm[p] - w[i].m->image);
+                }
+            }
+            (void)sk_cell_cap(ctx, t, scale, fd->files[i].name, &dropped);
+            if (dropped) {
+                sk_tree_reparts(t);
+            }
+            st = sk_glow_build(ctx, t, f->glow_inflate, scale);
+            if (st == SA1_OK && xt == SK_XT_SUPER_BODY) {
+                st = sk_stitch_tree(ctx, f, t, SK_TREE_BODY, b->cs, fd->files[i].name);
+            }
+        }
+        if (st == SA1_ERR_OUT_OF_MEMORY) {
+            goto done;
+        }
+        if (st != SA1_OK) {
+            sa1_log(ctx, SA1_LOG_WARN, "skin model %s: its %s file is left out (%s)", sk_name(fd->files[i].name, nb, sizeof nb), k_role_word[w[i].role],
+                    sa1_status_string(st));
+            sk_tree_free(ctx, t);
+            memset(t, 0, sizeof *t);
+            w[i].xt = -1;
+            st = SA1_OK;
+            continue;
+        }
+        f->have_xtree[xt] = 1;
+        if (xt == SK_XT_SUPER_BODY || xt == SK_XT_SUPER_BALL) {
+            sk_need_of_set(w[i].m, t, &need, SA1_SKIN_SET_SUPER);      /* the Super roles' pictures: the Super set (none of its own: BASE's) */
+        }
+    }
+    /* the two lanes' load answers (sa1_skin_super.h, sa1_skin_parts.h): NULL leaves the skin as beta 1b2 drew it. Then the pieces' pictures: an own piece's
+       numbers count as used only when the skin's word lets it be drawn (gsa1_100_skins.md 3.15.1, skins2-tex): the BODY's HIDE node at a swap point, a RING /
+       SHOES file */
+    if (f->have_xtree[SK_XT_SUPER_BODY]) {
+        f->sx = sk_super_load(ctx, f, b->cs);
+    }
+    f->px = sk_parts_load(ctx, f, b->cs, fd->upgrades, ident, rep);
+    if (f->px != NULL && fd->upgrades != SA1_SKIN_UPGRADES_NONE) {
+        for (k = 0; k < SK_PARTS_SWAPS; k++) {
+            sk_parts_swap sw;
+            uint32_t q;
+            if (!sk_parts_test_swap(f->px, k, &sw) || !sw.ok) {
+                continue;
+            }
+            for (i = 0; i < n; i++) {
+                if (sw.hide_node >= 0 && w[i].tree == (int32_t)SK_TREE_BODY) {
+                    sk_need_of_model(w[i].m, (uint32_t)sw.hide_node, &need, SA1_SKIN_SET_BASE);
+                }
+                if (sw.file_tree >= 0 && w[i].xt == sw.file_tree) {
+                    for (q = 0; q < w[i].m->num_nodes; q++) {
+                        sk_need_of_model(w[i].m, q, &need, SA1_SKIN_SET_BASE);
+                    }
+                }
+            }
+        }
+    }
+    need.super_drawn = f->have_xtree[SK_XT_SUPER_BODY] || f->have_xtree[SK_XT_SUPER_BALL];
     memcpy(f->pic_used, need.used, sizeof f->pic_used);
     /* the pictures (sa1_skin_pics.h): the numbers the drawn parts use; the lives icon when asked; never Super's in beta 1b */
     if (fd->struct_size >= offsetof(sa1_skin_file_desc, life_icon) + sizeof fd->life_icon && fd->life_icon) {
         need.used[SA1_SKIN_SET_HUD][0] |= 1u;
     }
-    need.super_drawn = 0;
+    /* (1.0.0-beta2: need.super_drawn is set above when a Super tree is kept; beta 1b never decoded the Super set) */
     if (keep) {
         st = sa1k_pics_make(ctx, 0, fd, &need, rep, &f->pics);
     } else {
@@ -2130,7 +2425,11 @@ sa1_status sk_file_load(sa1_context *ctx, const sa1_skin_desc *d, uint32_t slot,
         sk_info_of(&w[i], &fd->files[i], fi);
         if (w[i].role < SA1_SKIN_ROLES) {
             uint32_t bit = 1u << w[i].role;
-            if (w[i].tree >= 0) {
+            /* 1.0.0-beta2: an extra tree counts as drawn when its lane draws it: the Super roles when the skin turns Super, the aura and the pieces when the
+               parts are loaded (the HEAD file as before: drawn only as beta 1b's SK_TREE_HEAD; its extra copy is the quills' original) */
+            int xdrawn = w[i].xt >= 0 && w[i].xt != (int32_t)SK_XT_HEAD &&
+                         ((w[i].xt == (int32_t)SK_XT_SUPER_BODY || w[i].xt == (int32_t)SK_XT_SUPER_BALL) ? sk_super_capable(f) : f->px != NULL);
+            if (w[i].tree >= 0 || xdrawn) {
                 rep->roles_drawn |= bit;
             } else if (w[i].role != SA1_SKIN_ROLE_OTHER) {
                 rep->roles_unused |= bit;
@@ -2195,9 +2494,8 @@ sa1_status sk_file_load(sa1_context *ctx, const sa1_skin_desc *d, uint32_t slot,
         }
     }
     rep->disc_head_rise[0] = (float)b->eq;
-    rep->disc_head_rise[1] = 0.0f;      /* the disc's Super body: beta 1c (3.4's log line names Sonic's only) */
-    rep->upg_own = rep->upg_fit = 0u;
-    rep->upgrades_drawn = SA1_SKIN_UPGRADES_NONE;       /* beta 1b: the plain parts (R-U2 is beta 1c) */
+    rep->disc_head_rise[1] = (float)sk_obj_head_rise(ctx, b->cs, f->super_obj);    /* 1.0.0-beta2: the disc's Super body's (0: not loaded) */
+    /* (1.0.0-beta2: upg_own, upg_fit, upgrades_drawn, upg_dist, quills_points and quills_moved are sk_parts_load's, written above) */
     if (items_on) {
         for (i = 0; i < n; i++) {
             if (w[i].agrees == 0) {
@@ -2208,6 +2506,9 @@ sa1_status sk_file_load(sa1_context *ctx, const sa1_skin_desc *d, uint32_t slot,
     rep->bytes_held = f->block_size + (f->pics != NULL ? sa1k_pics_held(f->pics) : 0u);
     for (i = 0; i < SK_TREES; i++) {
         rep->bytes_held += f->tree[i].glow_bytes;
+    }
+    for (i = 0; i < SK_XTREES; i++) {
+        rep->bytes_held += f->xtree[i].glow_bytes;      /* 1.0.0-beta2 (the block_size above holds their images) */
     }
     if (keep) {
         rep->slot = slot;
@@ -2224,9 +2525,60 @@ sa1_status sk_file_load(sa1_context *ctx, const sa1_skin_desc *d, uint32_t slot,
                 used += (size_t)r;
             }
         }
-        sa1_log(ctx, SA1_LOG_INFO, "skin %s: %s %u files: %s; the body drawn as %u parts, %u points, %u triangles, the most in one 0.02-unit cell %u; "
-                "beta 1b draws the plain parts (Super Sonic, upgrade pieces, the aura file: beta 1c)", ident, keep ? "loaded" : "checked", (unsigned)n, line,
-                (unsigned)rep->parts, (unsigned)rep->points, (unsigned)rep->triangles, (unsigned)rep->cell_points);
+        /* 1.0.0-beta2 (b2-1c-lib, plan100b2/1c section 11): the Super, upgrade, aura and quill parts in plain numbers, from the report and the two lanes' load
+           answers (never a mod's value) */
+        {
+            static const char *const k_upg[4] = { "none", "partial", "full", "auto" };
+            char sup[128], upg[160], au[64], qu[96];
+            sk_parts_info pi;
+            uint32_t ch[SK_PARTS_SWAPS];
+            sk_parts_get_info(f->px, &pi);
+            if (sk_super_capable(f)) {
+                if (f->have_xtree[SK_XT_SUPER_BALL]) {
+                    snprintf(sup, sizeof sup, "Super: body %u parts, %u triangles, ball %u", (unsigned)rep->super_parts, (unsigned)rep->super_triangles,
+                             (unsigned)rep->super_ball_triangles);
+                } else {
+                    snprintf(sup, sizeof sup, "Super: body %u parts, %u triangles, the game's Super ball", (unsigned)rep->super_parts,
+                             (unsigned)rep->super_triangles);
+                }
+            } else if (f->have_xtree[SK_XT_SUPER_BODY]) {
+                snprintf(sup, sizeof sup, "Super: its Super Sonic body file is not drawn: it does not turn Super");
+            } else {
+                snprintf(sup, sizeof sup, "no Super Sonic files: it does not turn Super");
+            }
+            for (k = 0; k < SK_PARTS_SWAPS; k++) {
+                sk_parts_swap sw;
+                ch[k] = SK_PARTS_PIECE_PLAIN;
+                if (f->px != NULL && sk_parts_test_swap(f->px, k, &sw) && sw.ok) {
+                    ch[k] = sk_parts_choice(&sw, fd->upgrades, 0u);
+                }
+            }
+#define SK_PIECE_WORD(c) ((c) == SK_PARTS_PIECE_GAME ? "the game's" : ((c) == SK_PARTS_PIECE_PLAIN ? "plain" : "its own"))
+            if (ch[SK_PARTS_SWAP_SHOE_R] == ch[SK_PARTS_SWAP_SHOE_L]) {
+                snprintf(upg, sizeof upg, "%s: ring %s, shoes %s", k_upg[pi.upgrades_drawn & 3u], SK_PIECE_WORD(ch[SK_PARTS_SWAP_RING]),
+                         SK_PIECE_WORD(ch[SK_PARTS_SWAP_SHOE_R]));
+            } else {
+                snprintf(upg, sizeof upg, "%s: ring %s, right shoe %s, left shoe %s", k_upg[pi.upgrades_drawn & 3u], SK_PIECE_WORD(ch[SK_PARTS_SWAP_RING]),
+                         SK_PIECE_WORD(ch[SK_PARTS_SWAP_SHOE_R]), SK_PIECE_WORD(ch[SK_PARTS_SWAP_SHOE_L]));
+            }
+#undef SK_PIECE_WORD
+            if (pi.aura_parts != 0u) {
+                snprintf(au, sizeof au, "aura its own, %u parts", (unsigned)pi.aura_parts);
+            } else {
+                snprintf(au, sizeof au, "aura shells");
+            }
+            if (pi.quills_points == 0u) {
+                snprintf(qu, sizeof qu, "quills: no head to sway");
+            } else if (pi.quills_ok) {
+                snprintf(qu, sizeof qu, "quills %u points behind the game's line", (unsigned)pi.quills_moved);
+            } else {
+                snprintf(qu, sizeof qu, "quills: not built like Sonic's head");
+            }
+            sa1_log(ctx, SA1_LOG_INFO, "skin %s: %s %u files: %s; the body drawn as %u parts, %u points, %u triangles, the most in one 0.02-unit cell %u; %s; "
+                    "upgrades %s; %s; %s%s", ident, keep ? "loaded" : "checked", (unsigned)n, line, (unsigned)rep->parts, (unsigned)rep->points,
+                    (unsigned)rep->triangles, (unsigned)rep->cell_points, sup, upg, au, qu, xdrop ? " (its extra files left out: the window)" : "");
+            (void)xneed;
+        }
     }
     if (keep) {
         memcpy(&f->rep, rep, sizeof f->rep);
@@ -2288,6 +2640,11 @@ sa1_status sk_fchar_new(sa1_context *ctx, const sk_file *f, sk_fchar **out)
             need = f->tree[t].st.scratch_points;
         }
     }
+    for (t = 0; t < SK_XTREES; t++) {
+        if (f->have_xtree[t] && f->xtree[t].st.scratch_points > need) {
+            need = f->xtree[t].st.scratch_points;      /* 1.0.0-beta2: the SUPER_BODY's stitch */
+        }
+    }
     if (need != 0u) {
         fc->scratch_bytes = 24u * need;
         fc->scratch = (uint8_t *)sa1_mem_alloc(ctx, fc->scratch_bytes);
@@ -2301,6 +2658,9 @@ sa1_status sk_fchar_new(sa1_context *ctx, const sk_file *f, sk_fchar **out)
     fc->cw = 1.0f;
     fc->pl_tree = -1;       /* 1.0.0-beta1b2: no tree drawn yet (the first drawn pair takes the plant's target at once) */
     fc->frame.struct_size = sizeof fc->frame;
+    /* 1.0.0-beta2: the two lanes' wearer states (NULL: their hooks answer "nothing" for this wearer) */
+    fc->sxc = f->sx != NULL ? sk_super_char_new(ctx, f) : NULL;
+    fc->pxc = f->px != NULL ? sk_parts_char_new(ctx, f) : NULL;
     *out = fc;
     return SA1_OK;
 }
@@ -2308,6 +2668,12 @@ sa1_status sk_fchar_new(sa1_context *ctx, const sk_file *f, sk_fchar **out)
 void sk_fchar_free(sa1_context *ctx, sk_fchar *fc)
 {
     if (fc != NULL) {
+        if (fc->sxc != NULL) {
+            sk_super_char_free(ctx, fc->sxc);   /* 1.0.0-beta2 */
+        }
+        if (fc->pxc != NULL) {
+            sk_parts_char_free(ctx, fc->pxc);
+        }
         if (fc->inst_ok) {
             sa1_instance_free(ctx, &fc->inst);
         }
@@ -2318,6 +2684,11 @@ void sk_fchar_free(sa1_context *ctx, sk_fchar *fc)
 
 int sk_file_note_ball(const sk_file *f, uint32_t model, uint32_t base_ball)
 {
+    if (f->super_ball_model != 0u && (model & 0x1FFFFFFFu) == f->super_ball_model) {
+        /* 1.0.0-beta2 (D-1c-2, the owner's answer 50): the world's Super ball. A skin with a SUPER_BALL: noted (sk_file_note_draw takes its matrix, the super hook
+           draws it); without one: the game's own golden Super ball passes, as the Mod Loader shows it when a mod leaves it alone */
+        return !f->have_xtree[SK_XT_SUPER_BALL];
+    }
     if (f->have_tree[SK_TREE_BALL]) {
         return 0;       /* the capture notes it through sa1k_note_draw, which takes its matrix, and drops the world's draw */
     }
@@ -2326,6 +2697,17 @@ int sk_file_note_ball(const sk_file *f, uint32_t model, uint32_t base_ball)
 
 int sk_file_note_draw(const sk_file *f, sk_fchar *fc, uint32_t model, uint32_t base_ball, const double m[12], const sa1_draw_state *ds)
 {
+    if (f->have_xtree[SK_XT_SUPER_BALL] && f->super_ball_model != 0u && (model & 0x1FFFFFFFu) == f->super_ball_model) {
+        /* 1.0.0-beta2: the world's Super ball, for the SUPER_BALL (the super hook draws it; sk_file_append draws no BALL in such a pair) */
+        if (ds->material < 0 && ds->cmat[0] < 0.0f) {
+            return 1;
+        }
+        memcpy(fc->ball_m, m, sizeof fc->ball_m);
+        fc->ball_ds = *ds;
+        fc->ball_have = 1;
+        fc->super_ball_have = 1;
+        return 1;
+    }
     if (f->have_tree[SK_TREE_BALL] && base_ball != 0u && (model & 0x1FFFFFFFu) == base_ball) {
         if (ds->material < 0 && ds->cmat[0] < 0.0f) {
             return 1;       /* a fading copy: no pose */
@@ -2346,6 +2728,7 @@ void sk_file_note_begin(sk_fchar *fc)
     fc->ball_have = 0;
     fc->curled_pair = 0;
     fc->base_ball = 0;
+    fc->super_ball_have = 0;    /* 1.0.0-beta2 */
 }
 
 int sk_file_curled_model(const sk_file *f, uint32_t model)
@@ -2361,9 +2744,12 @@ int sk_file_curled_model(const sk_file *f, uint32_t model)
 
 void sk_file_note_pose(const sk_file *f, sk_fchar *fc, const sa1_charset *cs, int32_t object, const float *node_mtx, const float t[3])
 {
+    int sball = object >= 0 && object == f->super_ball_obj && f->have_xtree[SK_XT_SUPER_BALL];     /* 1.0.0-beta2: the Super ball's CPU pose */
     fc->ball_have = 0;
+    fc->super_ball_have = 0;
     fc->curled_pair = object >= 0 && object == f->bt[SK_BT_CURLED].obj;
-    if (object >= 0 && object == f->ball_obj && f->have_tree[SK_TREE_BALL] && (uint32_t)object < cs->objects.count) {
+    if (object >= 0 && (sball || (object == f->ball_obj && f->have_tree[SK_TREE_BALL])) && (uint32_t)object < cs->objects.count) {
+        fc->super_ball_have = sball;
         const sa1_object *o = &SA1_VEC(cs->objects, sa1_object)[object];
         uint32_t i;
         int k;
@@ -2589,6 +2975,34 @@ int32_t sk_file_part_mesh(const sk_file *f, uint32_t model)
                     return 22;
                 }
                 return t == SK_TREE_BALL ? 0 : (int32_t)i;
+            }
+        }
+    }
+    /* 1.0.0-beta2 (b2-1c-lib): the extra trees, each at its own addresses (no part has a counterpart across the Super switch: gsa1_100_skins.md 3.12.4). The Super
+       body and the aura file have the body's numbering; the Super ball follows the ball's; a RING / SHOES file's node j the j-th index its swap replaces
+       (b2-1c-parts' walk: sk_parts_test_swap's first), -1 when the walk disagreed; the HEAD file node 22 */
+    for (t = 0; t < SK_XTREES; t++) {
+        const sk_tree *tr = &f->xtree[t];
+        if (!f->have_xtree[t]) {
+            continue;
+        }
+        for (i = 0; i < tr->num_nodes; i++) {
+            if (tr->nodes[i].model != 0u && (tr->nodes[i].model & 0x1FFFFFFFu) == m) {
+                if (t == SK_XT_SUPER_BALL) {
+                    return 0;
+                }
+                if (t == SK_XT_HEAD) {
+                    return 22;
+                }
+                if (t == SK_XT_RING || t == SK_XT_SHOE_R || t == SK_XT_SHOE_L) {
+                    sk_parts_swap sw;
+                    uint32_t s = t == SK_XT_RING ? SK_PARTS_SWAP_RING : (t == SK_XT_SHOE_R ? SK_PARTS_SWAP_SHOE_R : SK_PARTS_SWAP_SHOE_L);
+                    if (f->px != NULL && sk_parts_test_swap(f->px, s, &sw) && sw.ok && sw.first >= 0 && i < sw.count) {
+                        return sw.first + (int32_t)i;
+                    }
+                    return -1;
+                }
+                return (int32_t)i;
             }
         }
     }
@@ -3033,10 +3447,13 @@ static sa1_status sk_emit_part(sa1_context *ctx, const sk_file *f, const sk_tree
     return st == SA1_ERR_OUT_OF_MEMORY ? st : SA1_OK;
 }
 
-/* the draw state of the shell of the game's aura pass `pass` (D6, as Metal's): in glow_rgb, or the passes' own colours (GLOW_GAME, or no colour) */
+/* the draw state of the shell of the game's aura pass `pass` (D6, as Metal's): in glow_rgb, or the passes' own colours (GLOW_GAME, or no colour).
+   1.0.0-beta2 (b2-1c-lib, D-1c-4): a hook's view may name another colour (v->glow_rgb: a Super pair's super_glow) or the passes' own (SK_GLOW_GAME); sk_view_of
+   leaves both unset, so every beta 1b2 draw is the same */
 static void sk_glow_state(const sk_file *f, const sk_view *v, uint32_t pass, sa1_draw_state *gs)
 {
-    int game = (v->anim & SA1_SKIN_ANIM_GLOW_GAME) != 0u || !(f->glow_rgb[0] > 0.0 || f->glow_rgb[1] > 0.0 || f->glow_rgb[2] > 0.0);
+    const double *rgb = v->glow_rgb != NULL ? v->glow_rgb : f->glow_rgb;
+    int game = (v->glow_how & SK_GLOW_GAME) != 0u || (v->anim & SA1_SKIN_ANIM_GLOW_GAME) != 0u || !(rgb[0] > 0.0 || rgb[1] > 0.0 || rgb[2] > 0.0);
     const float *c = v->glow_cmat[pass];
     double gg = c[2] > 0.0f ? (double)c[2] : 0.0, bb = c[3] > 0.0f ? (double)c[3] : 0.0;
     memset(gs, 0, sizeof *gs);
@@ -3047,9 +3464,32 @@ static void sk_glow_state(const sk_file *f, const sk_view *v, uint32_t pass, sa1
         gs->cmat[2] = (float)(gg / 2.3);
         gs->cmat[3] = (float)(bb / 2.3);
     } else {
-        gs->cmat[1] = (float)((f->glow_rgb[0] * bb + (1.0 - f->glow_rgb[0]) * gg) / 2.3);
-        gs->cmat[2] = (float)((f->glow_rgb[1] * bb + (1.0 - f->glow_rgb[1]) * gg) / 2.3);
-        gs->cmat[3] = (float)((f->glow_rgb[2] * bb + (1.0 - f->glow_rgb[2]) * gg) / 2.3);
+        gs->cmat[1] = (float)((rgb[0] * bb + (1.0 - rgb[0]) * gg) / 2.3);
+        gs->cmat[2] = (float)((rgb[1] * bb + (1.0 - rgb[1]) * gg) / 2.3);
+        gs->cmat[3] = (float)((rgb[2] * bb + (1.0 - rgb[2]) * gg) / 2.3);
+    }
+}
+
+/* the capture's golden T2 (sa1_capture.c cap_gold_complement: each corner colour mirrored about its own max + min) on triangles [t0, t1), when the view asks
+   (SK_GLOW_GOLD: a Super pair with the golden charge, D-1c-4; host code on the skin's own vertices, not game logic) */
+static void sk_gold(const sk_view *v, sa1_meshbuf *b, uint32_t t0, uint32_t t1)
+{
+    uint32_t t, k;
+    if (!(v->glow_how & SK_GLOW_GOLD) || b->col == NULL) {
+        return;
+    }
+    for (t = t0; t < t1; t++) {
+        for (k = 0; k < 3u; k++) {
+            uint8_t *p = b->col + 12u * t + 4u * k;
+            uint32_t mx = p[0], mn = p[0];
+            if (p[1] > mx) mx = p[1];
+            if (p[2] > mx) mx = p[2];
+            if (p[1] < mn) mn = p[1];
+            if (p[2] < mn) mn = p[2];
+            p[0] = (uint8_t)(mx + mn - p[0]);
+            p[1] = (uint8_t)(mx + mn - p[1]);
+            p[2] = (uint8_t)(mx + mn - p[2]);
+        }
     }
 }
 
@@ -3081,8 +3521,10 @@ static void sk_left_out(sa1_context *ctx, sk_fchar *fc, const sk_view *v, uint32
 /* the drawn parts of tree t at D (per node), stitched (D13), then their shells in the game's aura passes (D6). shown (the BODY only, beta 1c's upgrades hook;
    NULL or all 0 in beta 1b): a part whose shown[] is not 0 is left out, a piece takes its place. [RS2.12] a part whose posed points are not all finite and within
    1e6 units is left out of the pair (and is not drawn for the stitch); stitched or head-copy points that fail are replaced by the part's own (which passed) */
+/* 1.0.0-beta2 (b2-1c-lib): set the pictures' set (SA1_SKIN_SET_BASE; a Super tree SA1_SKIN_SET_SUPER), tree_i SK_TREE_* or SK_FR_XTREE(x) (its record in
+   fr_xv0); the shells take the view's colours and its gold (sk_glow_state, sk_gold: nothing new with sk_view_of's view) */
 static sa1_status sk_emit_tree(sa1_context *ctx, const sk_file *f, sk_fchar *fc, const sk_tree *t, const double (*D)[12], const sk_view *v,
-                               const sa1_draw_state *ds, sa1_meshbuf *b, uint32_t idx, uint32_t tree_i, const uint8_t *shown)
+                               const sa1_draw_state *ds, sa1_meshbuf *b, uint32_t idx, uint32_t tree_i, const uint8_t *shown, uint32_t set)
 {
     double (*Dp)[12] = fc->sc_dp, largest = 0.0;
     uint8_t *drawn = fc->sc_drawn;
@@ -3121,7 +3563,7 @@ static sa1_status sk_emit_tree(sa1_context *ctx, const sk_file *f, sk_fchar *fc,
         if (sp != NULL && !sk_pts_ok(Dp[p], sp, np, 0)) {
             sp = sn = NULL;
         }
-        st = sk_emit_part(ctx, f, t, p, Dp[p], ds, SA1_SKIN_SET_BASE, b, sp, sn, 0, &v0[p], &tris);
+        st = sk_emit_part(ctx, f, t, p, Dp[p], ds, set, b, sp, sn, 0, &v0[p], &tris);
         if (st != SA1_OK) {
             return st;
         }
@@ -3135,6 +3577,11 @@ static sa1_status sk_emit_tree(sa1_context *ctx, const sk_file *f, sk_fchar *fc,
             fc->fr_v0[idx][tree_i][p] = v0[p];
         }
         fc->fr_parts[idx] = t->num_parts;
+    } else if (tree_i < SK_TREES + SK_XTREES) {
+        for (p = 0; p < t->num_parts && p < 256u; p++) {
+            fc->fr_xv0[idx][p] = v0[p];         /* 1.0.0-beta2: an extra tree's record (one a pair: the Super body) */
+        }
+        fc->fr_parts[idx] = t->num_parts;
     }
     fc->frame.parts += ndrawn;
     fc->frame.triangles += tris;
@@ -3145,7 +3592,7 @@ static sa1_status sk_emit_tree(sa1_context *ctx, const sk_file *f, sk_fchar *fc,
         fc->said_stitch = 1;
     }
     /* the glow: the parts again, one shell for each pass the game drew of Sonic's aura (D6, as Metal's): in glow_rgb, or the passes' own colours (GLOW_GAME, or no colour) */
-    if ((v->anim & SA1_SKIN_ANIM_GLOW) && v->glow_n > 0 && t->glow != NULL && (f->hooks->aura == NULL || !f->hooks->aura(ctx, f, fc, v, b))) {
+    if ((v->anim & SA1_SKIN_ANIM_GLOW) && v->glow_n > 0 && t->glow != NULL && (f->hooks->aura == NULL || !(fc->aura_drew = f->hooks->aura(ctx, f, fc, v, b) != 0))) {
         for (pass = 0; pass < (uint32_t)v->glow_n && pass < 3u; pass++) {
             sa1_draw_state gs;
             sk_glow_state(f, v, pass, &gs);
@@ -3165,9 +3612,13 @@ static sa1_status sk_emit_tree(sa1_context *ctx, const sk_file *f, sk_fchar *fc,
                     sk_pts_ok(Dp[p], fc->scratch, t->part_np[p], 0)) {
                     sp = fc->scratch;
                 }
-                st = sk_emit_part(ctx, f, t, p, Dp[p], &gs, SA1_SKIN_SET_BASE, b, sp, t->glow_nrm[p], 1, &gv0[p], NULL);
-                if (st != SA1_OK) {
-                    return st;
+                {
+                    uint32_t gt0 = b->nt;
+                    st = sk_emit_part(ctx, f, t, p, Dp[p], &gs, set, b, sp, t->glow_nrm[p], 1, &gv0[p], NULL);
+                    if (st != SA1_OK) {
+                        return st;
+                    }
+                    sk_gold(v, b, gt0, b->nt);      /* 1.0.0-beta2: SK_GLOW_GOLD only */
                 }
             }
             sk_left_out(ctx, fc, v, bad);
@@ -3188,7 +3639,7 @@ sa1_status sk_file_append(sa1_context *ctx, const sk_file *f, sk_fchar *fc, cons
     const sk_tree *t;
     sa1_draw_state ds;
     sa1_status st;
-    int drew = 0;
+    int drew = 0, super = 0;
     memset(&fc->frame, 0, sizeof fc->frame);
     fc->frame.struct_size = sizeof fc->frame;
     fc->frame.pairs = fc->pairs;
@@ -3197,8 +3648,14 @@ sa1_status sk_file_append(sa1_context *ctx, const sk_file *f, sk_fchar *fc, cons
     fc->fr_parts[idx] = 0;
     fc->fr_have_up[idx] = v->have_up;
     memcpy(fc->fr_up[idx], v->up, sizeof fc->fr_up[idx]);
+    fc->aura_drew = 0;
     if (f->hooks->super_pair != NULL && f->hooks->super_pair(ctx, f, fc, v, cs, b)) {
-        goto record;        /* beta 1c: a Super pair (NULL in beta 1b) */
+        /* beta 1c (1.0.0-beta2): a Super pair. The hook drew the SUPER_BODY through sk_file_pose / _plant / _emit (which name its tree in fr_tree, so the 60 Hz
+           frames seal it and D9 sees the switch as a change of tree) and the SUPER_BALL, or let the game's Super ball pass */
+        fc->frame.super_pair = 1u;
+        super = 1;
+        drew = fc->fr_tree[idx] >= 0;
+        goto record;
     }
     if (v->have_ds) {
         ds = *v->ds;
@@ -3216,7 +3673,6 @@ sa1_status sk_file_append(sa1_context *ctx, const sk_file *f, sk_fchar *fc, cons
         drew = sk_pose_tree(f, fc, t, bt, (const double (*)[9])R, known, v, D);
     }
     if (drew) {
-        uint32_t i;
         const uint8_t *shown = NULL;
         /* D9, the plant (1.0.0-beta1b2, gsa1_100_jitter.md 4.2 and the owner's answers 44-45): the figure along Sonic's up by S, which follows its target T smoothly
            (sk_plant_follow). T: Sonic's own lowest point of the pose as the world draws it (sk_low_live) minus the skin's as the stitch draws it (sk_plant_low): its
@@ -3224,57 +3680,12 @@ sa1_status sk_file_append(sa1_context *ctx, const sk_file *f, sk_fchar *fc, cons
            (beta 1b's rule, its share cw), followed in the floor style (Mecha Sonic's). Events (fix-plant): T at once on the first drawn pair and a jump of the drawn
            root; on from the shift last drawn after a pair without the body (the ball carried it), at a change of tree and at a landing of PLANT_FLOOR. [RS2.12] a
            part RS2.12 will leave out (its matrix past 1e6) and a point not finite or past 1e6 never count */
-        fc->last_shift = 0.0;
-        fc->last_target = 0.0;
-        if (!(v->anim & SA1_SKIN_ANIM_NO_PLANT)) {
-            const double *up = v->up;
-            double ls = sk_low_live(&f->bt[fc->curled_pair && f->bt[SK_BT_CURLED].obj >= 0 ? SK_BT_CURLED : SK_BT_BODY], v, cs, up), lm = 1e30;
-            int applied = 0;
-            if ((v->anim & SA1_SKIN_ANIM_PLANT_FLOOR) && ls < 1e29 && v->drive->have_root && fc->cw > 0.0f) {
-                double hf = up[0] * (double)v->drive->pos[0] + up[1] * (double)v->drive->pos[1] + up[2] * (double)v->drive->pos[2];
-                if (hf < ls) {
-                    ls += (double)fc->cw * (hf - ls);
-                }
-            }
-            /* fix-plant: the skin's lowest point as the stitch draws it (sk_plant_low): a point the stitch puts on another piece's never sets the feet (fix-gsa1 MEASURED
-               the made body's drawn lowest point +0.20..+0.28 over plain Sonic's at the steps of a run, a sprint and a turn while libsa1's own T - S averaged
-               -0.03..+0.03: a toe ring met on its shoe dipped under it unstitched). Also with NO_STITCH, so that the option moves only the stitched points (the
-               stitch's ST1 / ST4: every other corner NO_STITCH's bit for bit) */
-            {
-                uint32_t sfl = ((v->anim & SA1_SKIN_ANIM_STITCH_HALF) ? SK_STITCH_F_HALF : 0u) | ((v->anim & SA1_SKIN_ANIM_NO_RIMS) ? SK_STITCH_F_NO_RIMS : 0u);
-                lm = sk_plant_low(t, (const double (*)[12])D, up, t->st_ok, sfl, fc->scratch, fc->sc_dp, fc->sc_drawn, &fc->pl.zc, &fc->pl.zc_ok);
-            }
-            fc->pl.style = (v->anim & SA1_SKIN_ANIM_PLANT_FLOOR) ? SK_PLANT_STYLE_FLOOR : SK_PLANT_STYLE_SKIN;
-            if (ls < 1e29 && lm < 1e29 && fabs(ls - lm) < 100.0) {
-                double tg = ls - lm, s;
-                /* the events (sk_plant_follow; the first drawn pair and a jump of the root take T at once there): on from the shift the figure was last drawn
-                   with after a pair without the body (pl_tree -1: the ball carried it, ball_s), at a change of tree, at a landing of PLANT_FLOOR */
-                int ev = (fc->pl_tree != (int32_t)tree || ((v->anim & SA1_SKIN_ANIM_PLANT_FLOOR) && fc->cw >= 1.0f && fc->pl_cw < 1.0f)) ? SK_PLANT_EV_SOFT :
-                         SK_PLANT_EV_NONE;
-                if (ev == SK_PLANT_EV_SOFT && fc->pl_tree < 0 && fc->base_ball_last && fabs((double)v->drive->speed) < SK_PLANT_COME_STILL) {
-                    ev = SK_PLANT_EV_HARD;      /* (b1b2-finish) out of the base's own ball, standing: nothing of the skin was drawn, its feet on Sonic's at once */
-                }
-                fc->pl.ev_band = 1;             /* (b1b2-finish) PLANT_FLOOR: the band in an event's pairs too (sk_plant.ev_band) */
-                fc->pl.from = fc->ball_last ? fc->ball_s : fc->pl.s;
-                s = sk_plant_follow(&fc->pl, tg, v->drive->have_root ? v->drive->pos : NULL, ev);
-                for (i = 0; i < t->num_nodes; i++) {
-                    D[i][3] += s * up[0];
-                    D[i][7] += s * up[1];
-                    D[i][11] += s * up[2];
-                }
-                fc->last_shift = s;
-                fc->last_target = tg;
-                applied = 1;
-            }
-            if (!applied) {
-                sk_plant_clear(&fc->pl);
-            }
-        } else {
-            sk_plant_clear(&fc->pl);
-        }
-        fc->frame.plant_shift = (float)fc->last_shift;
-        fc->frame.plant_target = (float)fc->last_target;
-        fc->pl_cw = fc->cw;
+        /* 1.0.0-beta2 (b2-1c-lib): the block moved into sk_file_plant (the same steps in the same order: T from sk_low_live of the drawn base tree; the skin's
+           lowest point as the stitch draws it, sk_plant_low (fix-plant: a point the stitch puts on another piece's never sets the feet; also with NO_STITCH); the
+           events: on from the shift last drawn after a pair without the body, at a change of tree, at a landing of PLANT_FLOOR; out of the base's own ball
+           standing, T at once (b1b2-finish); PLANT_FLOOR's band in an event's pairs too), so a Super pair plants its SUPER_BODY by the same rule */
+        sk_file_plant(f, fc, t, (int32_t)tree, v, (v->anim & SA1_SKIN_ANIM_NO_PLANT) ? 1e30 :
+                      sk_low_live(&f->bt[fc->curled_pair && f->bt[SK_BT_CURLED].obj >= 0 ? SK_BT_CURLED : SK_BT_BODY], v, cs, v->up), 1, D);
         fc->frame.curled = tree == SK_TREE_CURLED;
         /* beta 1c's upgrades hook (sa1_skin_file.h; NULL in beta 1b: the plain parts, whatever the world shows) */
         if (tree == SK_TREE_BODY && f->hooks->upgrades != NULL) {
@@ -3282,7 +3693,7 @@ sa1_status sk_file_append(sa1_context *ctx, const sk_file *f, sk_fchar *fc, cons
             fc->frame.upg_shown = f->hooks->upgrades(f, fc, v, fc->sc_shown);
             shown = fc->sc_shown;
         }
-        st = sk_emit_tree(ctx, f, fc, t, (const double (*)[12])D, v, &ds, b, idx, tree, shown);
+        st = sk_emit_tree(ctx, f, fc, t, (const double (*)[12])D, v, &ds, b, idx, tree, shown, SA1_SKIN_SET_BASE);
         if (st != SA1_OK) {
             return st;
         }
@@ -3314,7 +3725,7 @@ sa1_status sk_file_append(sa1_context *ctx, const sk_file *f, sk_fchar *fc, cons
                     return st;
                 }
                 fc->frame.parts++;
-                if ((v->anim & SA1_SKIN_ANIM_GLOW) && v->glow_n > 0 && h->glow != NULL && f->hooks->aura == NULL) {
+                if ((v->anim & SA1_SKIN_ANIM_GLOW) && v->glow_n > 0 && h->glow != NULL && !fc->aura_drew) {     /* 1.0.0-beta2: the shells unless the aura hook drew */
                     for (pass = 0; pass < (uint32_t)v->glow_n && pass < 3u; pass++) {
                         const uint8_t *sp = h->glow_pts[0] + 12u * h->part_np[0] * pass;
                         sa1_draw_state gs;
@@ -3334,8 +3745,9 @@ sa1_status sk_file_append(sa1_context *ctx, const sk_file *f, sk_fchar *fc, cons
             }
         }
     }
-    /* the BALL at the world's ball matrix: D = W_ball inv(W0_Sball) diag(scale) W0_Fball (the host's scale about the ball's root, as the body's) */
-    if (fc->ball_have && f->have_tree[SK_TREE_BALL] && f->tree[SK_TREE_BALL].num_parts != 0u) {
+    /* the BALL at the world's ball matrix: D = W_ball inv(W0_Sball) diag(scale) W0_Fball (the host's scale about the ball's root, as the body's). 1.0.0-beta2: not at
+       the world's Super ball (super_ball_have: the super hook's SUPER_BALL) */
+    if (fc->ball_have && !fc->super_ball_have && f->have_tree[SK_TREE_BALL] && f->tree[SK_TREE_BALL].num_parts != 0u) {
         const sk_tree *bl = &f->tree[SK_TREE_BALL];
         double m[12], sr[12];
         uint32_t bv0, k;
@@ -3377,6 +3789,7 @@ record:
     fc->fr_nv[idx] = b->nv;
     fc->fr_n++;
     fc->last_drew = drew || fc->frame.ball;
+    fc->super_last = super;                                 /* 1.0.0-beta2: sa1k_trail_on's rule (D-1c-4) */
     fc->pl_tree = drew ? (int32_t)fc->fr_tree[idx] : -1;    /* 1.0.0-beta1b2: a pair without the body (the ball, the hit blink): an event at the next */
     fc->ball_last = !drew && fc->frame.ball;
     fc->base_ball_last = !drew && !fc->frame.ball && fc->base_ball;     /* (b1b2-finish) */
@@ -3420,14 +3833,17 @@ void sk_file_frame(sa1_context *ctx, const sk_file *f, sk_fchar *fc, uint32_t an
         return;
     }
     /* the seal again, at the frame's vertices (D13); its self-check line, once a wearer, with the plant's words (gsa1_100_jitter.md 9) */
-    if (!(anim & SA1_SKIN_ANIM_NO_STITCH) && fc->fr_tree[i1] >= 0) {
-        const sk_tree *t = &f->tree[fc->fr_tree[i1]];
+    if (!(anim & SA1_SKIN_ANIM_NO_STITCH) && fc->fr_tree[i1] >= 0 && fc->fr_tree[i1] < (int32_t)(SK_TREES + SK_XTREES)) {
+        /* 1.0.0-beta2: a record of an extra tree (SK_FR_XTREE: a Super pair's SUPER_BODY) seals with its own tables and first vertices */
+        int32_t ti = fc->fr_tree[i1];
+        const sk_tree *t = ti < (int32_t)SK_TREES ? &f->tree[ti] : &f->xtree[ti - (int32_t)SK_TREES];
+        const uint32_t *fv0 = ti < (int32_t)SK_TREES ? fc->fr_v0[i1][ti] : fc->fr_xv0[i1];
         if (t->st_ok && fc->fr_parts[i1] == t->num_parts) {
             /* fix-plant (jit-weld's CONTRACT.md 8): the flags with NO_RIMS, and the held rims put on this frame's own drawing of the piece they are held to (GW2
                between pairs: render_interp lerps a rim's local point while it slerps the two pieces apart) */
             uint32_t fflags = ((anim & SA1_SKIN_ANIM_STITCH_HALF) != 0u ? SK_STITCH_F_HALF : 0u) | ((anim & SA1_SKIN_ANIM_NO_RIMS) != 0u ? SK_STITCH_F_NO_RIMS : 0u);
-            uint32_t sealed = sk_stitch_seal(&t->st, fflags, fc->fr_v0[i1][fc->fr_tree[i1]], cur->nv, vpos, vnrm);
-            fc->frame_rims += sk_stitch_rims_frame(ctx, &t->st, fflags, fc->fr_v0[i1][fc->fr_tree[i1]], cur->nv, vpos);
+            uint32_t sealed = sk_stitch_seal(&t->st, fflags, fv0, cur->nv, vpos, vnrm);
+            fc->frame_rims += sk_stitch_rims_frame(ctx, &t->st, fflags, fv0, cur->nv, vpos);
             fc->frames_sealed++;
             if (sealed != 0u && !fc->said_frames) {
                 sk_stitch_say_frames_ex(ctx, ident, sealed, (anim & SA1_SKIN_ANIM_NO_PLANT) ? "no push (the plant is off)" : "no push (the plant is smoothed per pair)");
@@ -3467,6 +3883,7 @@ sa1_status sk_file_pictures(sa1_context *ctx, sk_file *f, const sa1_skin_desc *d
     sa1_status st;
     memset(&need, 0, sizeof need);
     memcpy(need.used, f->pic_used, sizeof need.used);
+    need.super_drawn = f->have_xtree[SK_XT_SUPER_BODY] || f->have_xtree[SK_XT_SUPER_BALL];     /* 1.0.0-beta2: as the load */
     if (fd->struct_size >= offsetof(sa1_skin_file_desc, life_icon) + sizeof fd->life_icon && fd->life_icon) {
         need.used[SA1_SKIN_SET_HUD][0] |= 1u;
     }
@@ -3501,4 +3918,189 @@ int32_t sk_file_test_pose(sa1_context *ctx, const sk_file *f, sk_fchar *fc, cons
         memcpy(D[i], Dl[i], sizeof Dl[i]);
     }
     return (int32_t)tree;
+}
+
+/* ---- 1.0.0-beta2: beta 1c's part (lane b2-1c-lib; sa1_skin_file.h's last block). The functions b2-1c-super and b2-1c-parts draw through --------------------- */
+int sk_file_pose(sa1_context *ctx, const sk_file *f, sk_fchar *fc, const sk_tree *t, uint32_t bi, const sk_view *v, const sa1_charset *cs, double (*D)[12])
+{
+    const sk_btree *bt;
+    if (ctx == NULL || f == NULL || fc == NULL || t == NULL || v == NULL || cs == NULL || D == NULL || bi >= SK_BTREES || t->num_nodes > SK_FILE_NODES_MAX) {
+        return 0;
+    }
+    bt = &f->bt[bi];
+    if (bt->obj < 0) {
+        return 0;
+    }
+    sk_pose_base(ctx, fc, bt, bi, v, cs, fc->sc_r, fc->sc_known);
+    return sk_pose_tree(f, fc, t, bt, (const double (*)[9])fc->sc_r, fc->sc_known, v, D);
+}
+
+double sk_file_low_live(const sk_file *f, uint32_t bi, int32_t object, const sk_view *v, const sa1_charset *cs)
+{
+    const sa1_object *o;
+    double low = 1e30;
+    uint32_t n, p, i;
+    uint8_t mask[SK_LOW_MASK_PTS / 8u];
+    if (f == NULL || v == NULL || cs == NULL) {
+        return 1e30;
+    }
+    if (object < 0) {
+        return bi < SK_BTREES && f->bt[bi].obj >= 0 ? sk_low_live(&f->bt[bi], v, cs, v->up) : 1e30;
+    }
+    if ((uint32_t)object >= cs->objects.count) {
+        return 1e30;
+    }
+    o = &SA1_VEC(cs->objects, sa1_object)[object];
+    for (n = 0; n < o->num_nodes && n < SA1K_NODES; n++) {
+        const sa1_model *md;
+        const double *m;
+        double a0, a1, a2, bb;
+        int masked = 0;
+        if (!v->have[n] || o->nodes[n].model < 0 || (uint32_t)o->nodes[n].model >= cs->models.count) {
+            continue;
+        }
+        md = &SA1_VEC(cs->models, sa1_model)[o->nodes[n].model];
+        m = v->mtx[n];
+        a0 = v->up[0] * m[0] + v->up[1] * m[4] + v->up[2] * m[8];
+        a1 = v->up[0] * m[1] + v->up[1] * m[5] + v->up[2] * m[9];
+        a2 = v->up[0] * m[2] + v->up[1] * m[6] + v->up[2] * m[10];
+        bb = v->up[0] * m[3] + v->up[1] * m[7] + v->up[2] * m[11];
+        for (i = 0; cs->welds != NULL && md->num_points <= SK_LOW_MASK_PTS && i < cs->num_welds; i++) {
+            const sa1_weld *w = &cs->welds[i];
+            uint32_t k;
+            if (w->object != object || w->type < 1u || w->type > 3u || w->dst_node != (int32_t)n || w->src_node < 0 || (uint32_t)w->src_node >= o->num_nodes ||
+                w->pairs == NULL) {
+                continue;
+            }
+            if (!masked) {
+                memset(mask, 0, sizeof mask);
+                masked = 1;
+            }
+            for (k = 0; k < w->num_pairs; k++) {
+                uint32_t b = w->pairs[2u * k + 1u];
+                if (b < md->num_points) {
+                    mask[b >> 3] |= (uint8_t)(1u << (b & 7u));
+                }
+            }
+        }
+        for (p = 0; md->points != NULL && p < md->num_points; p++) {
+            double h;
+            if (masked && (mask[p >> 3] & (1u << (p & 7u))) != 0u) {
+                continue;
+            }
+            h = a0 * md->points[3u * p] + a1 * md->points[3u * p + 1u] + a2 * md->points[3u * p + 2u] + bb;
+            if (h < low) {
+                low = h;
+            }
+        }
+    }
+    return low;
+}
+
+int sk_file_plant(const sk_file *f, sk_fchar *fc, const sk_tree *t, int32_t tree_id, const sk_view *v, double live_low, int floor, double (*D)[12])
+{
+    uint32_t i;
+    int applied = 0;
+    (void)f;
+    fc->last_shift = 0.0;
+    fc->last_target = 0.0;
+    if (!(v->anim & SA1_SKIN_ANIM_NO_PLANT)) {
+        const double *up = v->up;
+        double ls = live_low, lm = 1e30;
+        if (floor && (v->anim & SA1_SKIN_ANIM_PLANT_FLOOR) && ls < 1e29 && v->drive->have_root && fc->cw > 0.0f) {
+            double hf = up[0] * (double)v->drive->pos[0] + up[1] * (double)v->drive->pos[1] + up[2] * (double)v->drive->pos[2];
+            if (hf < ls) {
+                ls += (double)fc->cw * (hf - ls);
+            }
+        }
+        {
+            uint32_t sfl = ((v->anim & SA1_SKIN_ANIM_STITCH_HALF) ? SK_STITCH_F_HALF : 0u) | ((v->anim & SA1_SKIN_ANIM_NO_RIMS) ? SK_STITCH_F_NO_RIMS : 0u);
+            lm = sk_plant_low(t, (const double (*)[12])D, up, t->st_ok, sfl, fc->scratch, fc->sc_dp, fc->sc_drawn, &fc->pl.zc, &fc->pl.zc_ok);
+        }
+        fc->pl.style = (v->anim & SA1_SKIN_ANIM_PLANT_FLOOR) ? SK_PLANT_STYLE_FLOOR : SK_PLANT_STYLE_SKIN;
+        if (ls < 1e29 && lm < 1e29 && fabs(ls - lm) < 100.0) {
+            double tg = ls - lm, s;
+            int ev = (fc->pl_tree != tree_id || ((v->anim & SA1_SKIN_ANIM_PLANT_FLOOR) && fc->cw >= 1.0f && fc->pl_cw < 1.0f)) ? SK_PLANT_EV_SOFT : SK_PLANT_EV_NONE;
+            if (ev == SK_PLANT_EV_SOFT && fc->pl_tree < 0 && fc->base_ball_last && fabs((double)v->drive->speed) < SK_PLANT_COME_STILL) {
+                ev = SK_PLANT_EV_HARD;
+            }
+            fc->pl.ev_band = 1;
+            fc->pl.from = fc->ball_last ? fc->ball_s : fc->pl.s;
+            s = sk_plant_follow(&fc->pl, tg, v->drive->have_root ? v->drive->pos : NULL, ev);
+            for (i = 0; i < t->num_nodes; i++) {
+                D[i][3] += s * up[0];
+                D[i][7] += s * up[1];
+                D[i][11] += s * up[2];
+            }
+            fc->last_shift = s;
+            fc->last_target = tg;
+            applied = 1;
+        }
+        if (!applied) {
+            sk_plant_clear(&fc->pl);
+        }
+    } else {
+        sk_plant_clear(&fc->pl);
+    }
+    fc->frame.plant_shift = (float)fc->last_shift;
+    fc->frame.plant_target = (float)fc->last_target;
+    fc->pl_cw = fc->cw;
+    return applied;
+}
+
+sa1_status sk_file_emit(sa1_context *ctx, const sk_file *f, sk_fchar *fc, const sk_tree *t, int32_t tree_id, const double (*D)[12], const sk_view *v,
+                        const sa1_draw_state *ds, uint32_t set, const uint8_t *shown, sa1_meshbuf *b)
+{
+    uint32_t idx;
+    sa1_status st;
+    if (ctx == NULL || f == NULL || fc == NULL || t == NULL || D == NULL || v == NULL || ds == NULL || b == NULL || tree_id < 0 ||
+        tree_id >= (int32_t)(SK_TREES + SK_XTREES)) {
+        return SA1_ERR_INVALID_ARGUMENT;
+    }
+    idx = fc->fr_n & 1u;
+    st = sk_emit_tree(ctx, f, fc, t, D, v, ds, b, idx, (uint32_t)tree_id, shown, set);
+    if (st == SA1_OK) {
+        fc->fr_tree[idx] = tree_id;
+    }
+    return st;
+}
+
+sa1_status sk_file_emit_part(sa1_context *ctx, const sk_file *f, const sk_tree *t, uint32_t p, const double m[12], const sa1_draw_state *ds, uint32_t set,
+                             sa1_meshbuf *b, const uint8_t *snap_pts, const uint8_t *snap_nrm, int glow, uint32_t *v0, uint32_t *tris)
+{
+    uint32_t dv0 = SK_STITCH_NOT_DRAWN;
+    if (ctx == NULL || f == NULL || t == NULL || m == NULL || ds == NULL || b == NULL || p >= t->num_parts) {
+        return SA1_ERR_INVALID_ARGUMENT;
+    }
+    return sk_emit_part(ctx, f, t, p, m, ds, set, b, snap_pts, snap_nrm, glow, v0 != NULL ? v0 : &dv0, tris);
+}
+
+void sk_file_glow_state(const sk_file *f, const sk_view *v, uint32_t pass, sa1_draw_state *gs)
+{
+    if (f == NULL || v == NULL || gs == NULL || v->glow_cmat == NULL || pass >= 3u) {
+        if (gs != NULL) {
+            memset(gs, 0, sizeof *gs);
+        }
+        return;
+    }
+    sk_glow_state(f, v, pass, gs);
+}
+
+void sk_file_glow_gold(const sk_view *v, sa1_meshbuf *b, uint32_t t0, uint32_t t1)
+{
+    if (v != NULL && b != NULL && t0 <= t1 && t1 <= b->nt) {
+        sk_gold(v, b, t0, t1);
+    }
+}
+
+int sk_file_pts_ok(const double m[12], const uint8_t *pts, uint32_t np)
+{
+    return m != NULL && pts != NULL && sk_pts_ok(m, pts, np, 0);
+}
+
+void sk_file_left_out(sa1_context *ctx, sk_fchar *fc, const sk_view *v, uint32_t n)
+{
+    if (ctx != NULL && fc != NULL && v != NULL) {
+        sk_left_out(ctx, fc, v, n);
+    }
 }

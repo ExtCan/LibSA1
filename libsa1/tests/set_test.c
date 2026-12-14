@@ -702,7 +702,9 @@ static void t_catalogue(sa1_context *ctx)
     char *text;
     size_t len = 0;
     printf("catalogue (20): sa1_object_info_get of types 1-4, gen/objtypes.tsv, availability\n");
-    CHECK(sa1_object_count(ctx) == 4u, "sa1_object_count = %u", (unsigned)sa1_object_count(ctx));
+    /* 1.0.0-beta2: the catalogue 1.0 has 28 rows (the rows 5..28: test "cat10") */
+    CHECK(sa1_object_count(ctx) == SA1_OBJTYPE_COUNT, "sa1_object_count = %u (the catalogue 1.0: %u)",
+          (unsigned)sa1_object_count(ctx), (unsigned)SA1_OBJTYPE_COUNT);
     for (t = 1; t <= 4; t++) {
         memset(&oi, 0, sizeof oi);
         oi.struct_size = sizeof oi;
@@ -719,8 +721,9 @@ static void t_catalogue(sa1_context *ctx)
     }
     memset(&oi, 0, sizeof oi);
     oi.struct_size = sizeof oi;
-    CHECK(sa1_object_info_get(ctx, 5, &oi) == SA1_ERR_NOT_FOUND && sa1_object_info_get(ctx, 0, &oi) == SA1_ERR_NOT_FOUND,
-          "types 0 and 5: SA1_ERR_NOT_FOUND");
+    CHECK(sa1_object_info_get(ctx, 29, &oi) == SA1_ERR_NOT_FOUND && sa1_object_info_get(ctx, 0, &oi) == SA1_ERR_NOT_FOUND &&
+              sa1_object_info_get(ctx, SA1_OBJTYPE_HOST_BOARD_ON, &oi) == SA1_ERR_NOT_FOUND,
+          "types 0, 29 and the host's 1001: SA1_ERR_NOT_FOUND");
     /* gen/objtypes.tsv: the same numbers and names */
     text = tu_read_file("gen/objtypes.tsv", &len);
     if (text != NULL) {
@@ -738,7 +741,7 @@ static void t_catalogue(sa1_context *ctx)
         }
         free(text);
     }
-    CHECK(tsv_rows == 4 && tsv_ok == 4, "gen/objtypes.tsv: %u rows, %u agree with the library's catalogue",
+    CHECK(tsv_rows == 4 && tsv_ok == 4, "gen/objtypes.tsv: rows 1-4: %u rows, %u agree with the library's catalogue",
           (unsigned)tsv_rows, (unsigned)tsv_ok);
     /* a type made unavailable by the test hook */
     sa1set_test_unavailable(ctx, SA1_OBJTYPE_ITEMBOX, 1);
@@ -758,7 +761,8 @@ static void t_catalogue(sa1_context *ctx)
             { SA1_OBJTYPE_ITEMBOX, { -1, 0, 0 }, "contents -1" },
             { SA1_OBJTYPE_O_GRING, { 7, 10, 2 }, "O_GRING scl.z 2" },
             { SA1_OBJTYPE_O_GRING, { 16, 10, 0 }, "O_GRING 16 rings" },
-            { 5, { 0, 0, 0 }, "type 5" },
+            { 29, { 0, 0, 0 }, "type 29" },
+            { SA1_OBJTYPE_HOST_SHARD_PLACEMENT, { 0, 0, 0 }, "the host's type 1000" },
         };
         uint32_t i, refused = 0;
         for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
@@ -2617,8 +2621,9 @@ static int tick_yaw(sa1_context *ctx, sa1_character_id id, float sx, float sy, f
     return 0;
 }
 
-/* the generated list's four entries (attribute, fRange) through the world's segments (the list lives in segment 0x18) */
-static int list_entries(sa1g_world *w, uint32_t attr[4], float fr[4])
+/* the generated list's entries (attribute, fRange) through the world's segments (the list lives in segment 0x18); 1.0.0-beta2:
+ * SA1SET_NTYPES entries (the catalogue 1.0's 28) */
+static int list_entries(sa1g_world *w, uint32_t attr[SA1SET_NTYPES], float fr[SA1SET_NTYPES])
 {
     uint32_t tab = rd32(w, A_ITEMTABLE), ent = 0, k;
     int16_t n = 0;
@@ -2628,10 +2633,10 @@ static int list_entries(sa1g_world *w, uint32_t attr[4], float fr[4])
     }
     memcpy(&n, t + 2, 2);
     memcpy(&ent, t + 4, 4);
-    if (n != 4 || ent == 0 || (e = (const uint8_t *)sa1g_world_ptr(w, ent)) == NULL) {
+    if (n != (int16_t)SA1SET_NTYPES || ent == 0 || (e = (const uint8_t *)sa1g_world_ptr(w, ent)) == NULL) {
         return -1;
     }
-    for (k = 0; k < 4u; k++) {
+    for (k = 0; k < SA1SET_NTYPES; k++) {
         int16_t a;
         memcpy(&a, e + 0x14u * k + 2u, 2);
         attr[k] = (uint32_t)(uint16_t)a;
@@ -2642,13 +2647,17 @@ static int list_entries(sa1g_world *w, uint32_t attr[4], float fr[4])
 
 static int list_is(sa1g_world *w, uint32_t want_attr, float want_fr)
 {
-    uint32_t a[4], k;
-    float f[4];
+    uint32_t a[SA1SET_NTYPES], k;
+    float f[SA1SET_NTYPES];
     if (list_entries(w, a, f) != 0) {
         return 0;
     }
-    for (k = 0; k < 4u; k++) {
-        if (a[k] != want_attr || memcmp(&f[k], &want_fr, 4) != 0) {
+    for (k = 0; k < SA1SET_NTYPES; k++) {
+        const sa1set_type *ty = sa1set_type_of(k + 1u);
+        /* 1.0.0-beta2: a SA1_SET_RANGE_FIXED entry keeps its own attribute and fRange 0 (O JPanel 2: R100.2) */
+        uint32_t wa = ty->range_kind == SA1_SET_RANGE_FIXED ? ty->attr : (want_attr | ty->attr);
+        float wf = ty->range_kind == SA1_SET_RANGE_FIXED ? 0.0f : want_fr;
+        if (a[k] != wa || f[k] != wf) {
             return 0;
         }
     }
@@ -3979,6 +3988,1071 @@ typedef struct test_case {
     void (*fn)(sa1_context *);
 } test_case;
 
+/* ==== 1.0.0-beta2 (lane b2-o-lib): the catalogue 1.0 (SA1_API_SET_CATALOGUE; sadc docs/research/gsa1_100_set.md 11, 10.4,
+ *      13.2; gsa1_100_plan.md 3.2, 3.3, 6.3). Each case's object, numbers and expected results are this test's own (no
+ *      reference, no disc byte); the disc only gives the game code that runs them. ==================================== */
+
+#define X_JPANEL      0x8C05EB76u   /* objexec_O_JPanel (the list exec) */
+#define X_JPANEL_RUN  0x8C05ECBEu   /* what it turns into (staged code_8C05E69E.c:306) */
+#define X_SPRING      0x8C065800u
+#define X_CUBE        0x8C02DF20u
+
+static const char *c10_cls(uint32_t c)
+{
+    static const char *const n[] = { "?", "STATIC", "CONSUMABLE", "PERSONAL", "TOGGLE", "ACTOR", "ARENA" };
+    return c < 7u ? n[c] : "?";
+}
+
+static const char *c10_rot(uint32_t r)
+{
+    return r == SA1_SET_ROT_NONE ? "none" : r == SA1_SET_ROT_Y ? "y" : r == SA1_SET_ROT_ZXY ? "zxy" : "?";
+}
+
+static const char *c10_bud(uint32_t b)
+{
+    return b == SA1_SET_BUDGET_RING ? "ring" : b == SA1_SET_BUDGET_BOX ? "box" : b == SA1_SET_BUDGET_OTHER ? "other" :
+           b == SA1_SET_BUDGET_NONE ? "none" : "?";
+}
+
+/* one row of gen/objtypes.tsv against the library's table: 0 = agrees, else the first column that does not */
+static int c10_row(char *line, uint32_t *id_out)
+{
+    char *f[24], *s = line, *p;
+    int n = 0, k;
+    unsigned idn = 0, ex = 0;
+    const sa1set_type *t;
+    char buf[160];
+    while (n < 24 && (p = strchr(s, '\t')) != NULL) {
+        *p = 0;
+        f[n++] = s;
+        s = p + 1;
+    }
+    if (n < 24) {
+        f[n++] = s;
+    }
+    if (n != 21 || sscanf(f[0], "%u", &idn) != 1 || (t = sa1set_type_of(idn)) == NULL) {
+        return 100;
+    }
+    *id_out = idn;
+    if (strcmp(f[1], t->name) != 0) return 2;
+    if (sscanf(f[2], "%x", &ex) != 1 || ex != t->exec) return 3;
+    if ((unsigned)atoi(f[3]) != t->im || (unsigned)atoi(f[4]) != t->level || (unsigned)atoi(f[5]) != t->attr) return 4;
+    if (strcmp(f[7], c10_cls(t->cls)) != 0) return 8;
+    if (sscanf(f[8], "%x", &ex) != 1 || ex != t->model) return 9;
+    if (strcmp(f[9], c10_rot(t->rotation_order)) != 0) return 10;
+    snprintf(buf, sizeof buf, "PRESENT%s%s", (t->states & SA1_SET_STATE_BROKEN) ? "+BROKEN" : "",
+             idn == SA1_OBJTYPE_O_GRING ? "+USERBITS" : "");
+    if (strcmp(f[10], buf) != 0) return 11;
+    k = (int)strlen(c10_bud(t->budget));
+    if (strncmp(f[11], c10_bud(t->budget), (size_t)k) != 0 || f[11][k] != ':') return 12;
+    if ((unsigned)atoi(f[12]) != t->lib) return 13;
+    if (t->raw_axes == 0) {
+        if (strcmp(f[13], "-") != 0) return 14;
+    } else {
+        char ax[4];
+        int m = 0;
+        uint32_t i, mx = 0;
+        for (i = 0; i < 3; i++) {
+            if (t->raw_axes & (1u << i)) {
+                ax[m++] = "xyz"[i];
+                mx = t->raw_max[i];
+            }
+        }
+        ax[m] = 0;
+        snprintf(buf, sizeof buf, "%s:%u", ax, (unsigned)mx);
+        if (strcmp(f[13], buf) != 0) return 14;
+    }
+    if (strcmp(f[14], t->scl_kind == SA1_SCL_POINT ? "point" : "game") != 0) return 15;
+    if ((unsigned)atoi(f[15]) != t->mirror) return 16;
+    if (strcmp(f[16], t->range_kind == SA1_SET_RANGE_FIXED ? "fixed" : "set") != 0) return 17;
+    if ((unsigned)atoi(f[18]) != t->heap) return 19;
+    if (t->heap_arm != 0) {
+        snprintf(buf, sizeof buf, "%u+%u*arm", (unsigned)t->heap, (unsigned)t->heap_arm);
+        if (strcmp(f[18], buf) != 0) return 19;
+    }
+    if ((unsigned)atoi(f[19]) != t->land) return 20;
+    {
+        uint32_t i, m = 0, got[SA1SET_MAX_EXECS + 1];
+        char *q = f[20];
+        while (q != NULL && *q != 0 && m <= SA1SET_MAX_EXECS) {
+            if (sscanf(q, "%x", &ex) != 1) {
+                return 21;
+            }
+            got[m++] = ex;
+            q = strchr(q, ',');
+            q = q != NULL ? q + 1 : NULL;
+        }
+        for (i = 0; i < SA1SET_MAX_EXECS && t->execs[i] != 0; i++) {
+            if (i >= m || got[i] != t->execs[i]) {
+                return 21;
+            }
+        }
+        if (i != m) {
+            return 21;
+        }
+    }
+    return 0;
+}
+
+static void t_cat10(sa1_context *ctx)
+{
+    uint32_t t, bad = 0, av_a = 0, av_b = 0, av_later = 0, rows = 0, agree = 0;
+    char *text;
+    size_t len = 0;
+    sa1_status st;
+    printf("cat10 (13.2): the catalogue 1.0 - every row against the library's table and gen/objtypes.tsv; availability; "
+           "other_window; the test mask\n");
+    for (t = 1; t <= SA1_OBJTYPE_COUNT; t++) {
+        const sa1set_type *ty = sa1set_type_of(t);
+        sa1_object_info oi;
+        int ok, native = sa1w_set_exec_native(ty->exec);
+        memset(&oi, 0, sizeof oi);
+        oi.struct_size = sizeof oi;
+        st = sa1_object_info_get(ctx, t, &oi);
+        ok = st == SA1_OK && oi.type == t && oi.name != NULL && !strcmp(oi.name, ty->name) && oi.exec == ty->exec &&
+             oi.im == ty->im && oi.level == ty->level && oi.list_flags == ty->attr && oi.cls == ty->cls &&
+             oi.model == ty->model && oi.rotation_order == ty->rotation_order && oi.states == ty->states &&
+             oi.budget == ty->budget && oi.raw_axes == ty->raw_axes && !memcmp(oi.raw_max, ty->raw_max, sizeof oi.raw_max) &&
+             oi.scl_kind == ty->scl_kind && oi.mirror == ty->mirror && oi.range_kind == ty->range_kind &&
+             oi.param_int == ty->param_int && !memcmp(oi.param_min, ty->pmin, sizeof oi.param_min) &&
+             !memcmp(oi.param_max, ty->pmax, sizeof oi.param_max) && oi.heap == ty->heap && oi.heap_arm == ty->heap_arm &&
+             oi.land == ty->land && oi.available == (uint32_t)(ty->lib && native);
+        if (!ok) {
+            bad++;
+            printf("    row %u (%s): sa1_object_info differs (status %s, available %u, lib %u, native %d)\n", (unsigned)t,
+                   ty->name, sa1_status_string(st), (unsigned)oi.available, (unsigned)ty->lib, native);
+        }
+        if (t >= 5u && t <= 13u) {
+            av_a += oi.available;
+        } else if (t >= 14u && t <= 24u) {
+            av_b += oi.available;
+        } else if (t >= 25u) {
+            av_later += oi.available;
+        }
+    }
+    CHECK(bad == 0, "sa1_object_info of the %u rows equals the library's table, the 1.0 fields included (%u differ)",
+          (unsigned)SA1_OBJTYPE_COUNT, (unsigned)bad);
+    CHECK(av_a == 9u && av_later == 0u, "available: 100-A's rows 5-13 %u of 9 (their code in this build), 100-B's 14-24 %u of "
+          "11 (lib %u: b2-o-lib step 3), rows 25-28 %u (numbers only)", (unsigned)av_a, (unsigned)av_b,
+          (unsigned)sa1set_type_of(SA1_OBJTYPE_O_SWITCH)->lib, (unsigned)av_later);
+    text = tu_read_file("gen/objtypes.tsv", &len);
+    if (text != NULL) {
+        char *line = strtok(text, "\n");
+        while (line != NULL) {
+            if (line[0] != '#' && line[0] != 0) {
+                uint32_t idn = 0;
+                int r = c10_row(line, &idn);
+                rows++;
+                agree += r == 0;
+                if (r != 0) {
+                    printf("    gen/objtypes.tsv row %u: column %d differs from the library's table\n", (unsigned)idn, r);
+                }
+            }
+            line = strtok(NULL, "\n");
+        }
+        free(text);
+    }
+    CHECK(rows == SA1_OBJTYPE_COUNT && agree == rows, "gen/objtypes.tsv: %u rows, %u agree with the library's table in "
+          "every column (the 1.0 columns included)", (unsigned)rows, (unsigned)agree);
+    {
+        sa1_set_config c;
+        const sa1set_registry *R;
+        uint32_t o256, o0, ostay;
+        memset(&c, 0, sizeof c);
+        c.struct_size = sizeof c;
+        c.ring_window = 64;
+        c.box_window = 32;
+        c.margin = 100;
+        c.other_window = SA1_SET_OTHER_WINDOW_MAX + 1u;
+        st = sa1_set_configure(ctx, &c);
+        c.other_window = 256u;
+        o256 = sa1_set_configure(ctx, &c) == SA1_OK && (R = sa1set_registry_of(ctx)) != NULL && R->other_window == 256u;
+        c.other_window = 0u;
+        o0 = sa1_set_configure(ctx, &c) == SA1_OK && sa1set_registry_of(ctx)->other_window == 256u;
+        c.struct_size = (uint32_t)offsetof(sa1_set_config, other_window);
+        c.other_window = 7u;
+        ostay = sa1_set_configure(ctx, &c) == SA1_OK && sa1set_registry_of(ctx)->other_window == 256u;
+        c.struct_size = sizeof c;
+        c.other_window = 64u;
+        sa1_set_configure(ctx, &c);
+        CHECK(st == SA1_ERR_INVALID_ARGUMENT && o256 && o0 && ostay && sa1set_registry_of(ctx)->other_window == 64u,
+              "other_window: %u refused, 256 taken, 0 and an older struct_size leave it as it is, back to 64",
+              (unsigned)(SA1_SET_OTHER_WINDOW_MAX + 1u));
+    }
+    {
+        uint32_t id;
+        sa1_status s1 = SA1_OK, s2 = SA1_OK;
+        sa1set_test_unavailable(ctx, SA1_OBJTYPE_O_SPRING_H, 1);
+        id = rec_ex(ctx, SA1_OBJTYPE_O_SPRING_H, 0, 0, 2900.0f, 1.0f, 0, 0, 0, 0.0f, &s1);
+        sa1set_test_unavailable(ctx, SA1_OBJTYPE_O_SPRING_H, 0);
+        id += rec_ex(ctx, SA1_OBJTYPE_O_SPRING_H, 0, 0, 2900.0f, 1.0f, 0, 0, 0, 0.0f, &s2);
+        CHECK(s1 == SA1_ERR_UNSUPPORTED && s2 == SA1_OK && id != 0 && SA1SET_UNAV_WORDS * 32u > SA1SET_NTYPES,
+              "the test mask is an array (%u word(s) for %u rows): O SPRING H made unavailable %s, back %s",
+              (unsigned)SA1SET_UNAV_WORDS, (unsigned)SA1SET_NTYPES, sa1_status_string(s1), sa1_status_string(s2));
+    }
+    clear_recs(ctx);
+}
+
+/* a record with raw words; size 0 = sizeof */
+static sa1_status rec_w(sa1_context *ctx, uint32_t type, float p0, float p1, float p2, uint32_t flags, uint32_t wx,
+                        uint32_t wy, uint32_t wz, uint32_t size, uint32_t reserved, uint32_t *id_out)
+{
+    sa1_set_record r;
+    uint32_t id = 0;
+    sa1_status st;
+    memset(&r, 0, sizeof r);
+    r.struct_size = size ? size : (uint32_t)sizeof r;
+    r.type = type;
+    r.position[1] = 6.0f;
+    r.position[2] = 2900.0f;         /* beyond every window: the record's checks only */
+    r.params[0] = p0;
+    r.params[1] = p1;
+    r.params[2] = p2;
+    r.flags = flags;
+    r.raw_ang[0] = (uint16_t)wx;
+    r.raw_ang[1] = (uint16_t)wy;
+    r.raw_ang[2] = (uint16_t)wz;
+    r.reserved = (uint16_t)reserved;
+    st = sa1_set_add(ctx, &r, &id);
+    if (st == SA1_OK && g_nrecs < MAX_RECS) {
+        g_recs[g_nrecs++] = id;
+    }
+    if (id_out != NULL) {
+        *id_out = id;
+    }
+    return st;
+}
+
+static void t_words(sa1_context *ctx)
+{
+    /* want: 0 = refused (SA1_ERR_INVALID_ARGUMENT); 1 = within the bounds (taken if the row is available, else
+       SA1_ERR_UNSUPPORTED) */
+    static const struct {
+        uint32_t type;
+        float p[3];
+        uint32_t flags, wx, wy, wz, size_old, reserved;
+        int want;
+        const char *what;
+    } k[] = {
+        { SA1_OBJTYPE_SPRING, { 0, 0, 0 }, SA1_SET_REC_RAW_X, 1, 0, 0, 0, 0, 0, "SPRING with a word on X (it reads none)" },
+        { SA1_OBJTYPE_O_LINE_RING, { 0, 0, 0 }, SA1_SET_REC_RAW_Y, 0, 1, 0, 0, 0, 0, "O LINE RING with a word on Y" },
+        { SA1_OBJTYPE_O_LINE_RING, { 0, 0, 0 }, SA1_SET_REC_RAW_X, 32, 0, 0, 0, 0, 0, "line ring word 32" },
+        { SA1_OBJTYPE_O_LINE_RING, { 0, 0, 0 }, SA1_SET_REC_RAW_X, 31, 0, 0, 0, 0, 1, "line ring word 31" },
+        { SA1_OBJTYPE_O_LINE_RING_V, { 0, 0, 0 }, SA1_SET_REC_RAW_X, 32, 0, 0, 0, 0, 0, "vertical line ring word 32" },
+        { SA1_OBJTYPE_ROCKET_HS, { 0, 0, 0 }, SA1_SET_REC_RAW_X, 16, 0, 0, 0, 0, 0, "armed word 16" },
+        { SA1_OBJTYPE_ROCKET_VS, { 0, 0, 0 }, SA1_SET_REC_RAW_X, 15, 0, 0, 0, 0, 1, "armed word 15" },
+        { SA1_OBJTYPE_ROCKET_H, { 0, 0, 0 }, SA1_SET_REC_RAW_X, 1, 0, 0, 0, 0, 0, "unarmed rocket with a word" },
+        { SA1_OBJTYPE_O_SWITCH, { 0, 32, 0 }, 0, 0, 0, 0, 0, 0, 0, "switch id 32" },
+        { SA1_OBJTYPE_O_SWITCH, { 0, 31, 0 }, 0, 0, 0, 0, 0, 0, 1, "switch id 31" },
+        { SA1_OBJTYPE_O_SWITCH, { 5, 0, 0 }, 0, 0, 0, 0, 0, 0, 0, "switch kind 5" },
+        { SA1_OBJTYPE_O_SWITCH, { 1, 2.5f, 0 }, 0, 0, 0, 0, 0, 0, 0, "switch id 2.5" },
+        { SA1_OBJTYPE_O_TOGE, { 17, 0, 1 }, 0, 0, 0, 0, 0, 0, 0, "spike count 17 (x)" },
+        { SA1_OBJTYPE_O_TOGE, { 1, 0, 17 }, 0, 0, 0, 0, 0, 0, 0, "spike count 17 (z)" },
+        { SA1_OBJTYPE_O_TOGE, { 16, 0, 16 }, SA1_SET_REC_RAW_X, 0xC000, 0, 0, 0, 0, 1, "spikes 16 x 16, orientation C000" },
+        { SA1_OBJTYPE_O_IRONB, { 50, 0, 0 }, SA1_SET_REC_RAW_Y, 0, 0xFFFF, 0, 0, 0, 1, "iron ball spin FFFF" },
+        { SA1_OBJTYPE_O_IRONB, { 50, 0, 0 }, SA1_SET_REC_RAW_X, 1, 0, 0, 0, 0, 0, "iron ball with a word on X" },
+        { SA1_OBJTYPE_O_FEBJG, { 0, 0, 0 }, SA1_SET_REC_RAW_Z, 0, 0, 1, 0, 0, 1, "moving ball ground move 1" },
+        { SA1_OBJTYPE_ROCKET_H, { 0, 0, 200000.0f }, 0, 0, 0, 0, 0, 0, 0, "rocket target 200,000 units out" },
+        { SA1_OBJTYPE_ROCKET_V, { 10, 20, 30 }, 0, 0, 0, 0, 0, 0, 1, "rocket target (10, 20, 30)" },
+        { SA1_OBJTYPE_O_LINE_RING, { 0, 0, 0 }, SA1_SET_REC_RAW_X, 3, 0, 0, 1, 0, 0, "words with an older struct_size" },
+        { SA1_OBJTYPE_SPRING, { 0, 0, 0 }, 0, 0, 0, 0, 0, 1, 0, "reserved 1" },
+        { SA1_OBJTYPE_SPRING, { 0, 0, 0 }, 0x8u, 0, 0, 0, 0, 0, 0, "flag 0x8" },
+        { SA1_OBJTYPE_SPRING, { 0, 5, 0 }, 0, 0, 0, 0, 1, 0, 1, "SPRING with an older struct_size (no words)" },
+        { SA1_OBJTYPE_HOST_SHARD_PLACEMENT, { 0, 0, 0 }, 0, 0, 0, 0, 0, 0, 0, "the host's 1000" },
+        { SA1_OBJTYPE_HOST_BOARD_ON, { 32, 32, 32 }, 0, 0, 0, 0, 0, 0, 0, "the host's 1001" },
+        { SA1_OBJTYPE_HOST_BOARD_OFF, { 32, 32, 32 }, 0, 0, 0, 0, 0, 0, 0, "the host's 1002" },
+    };
+    uint32_t i, good = 0, id;
+    printf("words (13.2): raw words and the 1.0 bounds - refusals, never clamps (every row, available or not)\n");
+    for (i = 0; i < sizeof k / sizeof k[0]; i++) {
+        sa1_object_info oi;
+        uint32_t want_st;
+        sa1_status st;
+        memset(&oi, 0, sizeof oi);
+        oi.struct_size = sizeof oi;
+        sa1_object_info_get(ctx, k[i].type, &oi);
+        st = rec_w(ctx, k[i].type, k[i].p[0], k[i].p[1], k[i].p[2], k[i].flags, k[i].wx, k[i].wy, k[i].wz,
+                   k[i].size_old ? (uint32_t)offsetof(sa1_set_record, raw_ang) : 0u, k[i].reserved, &id);
+        want_st = !k[i].want ? (uint32_t)SA1_ERR_INVALID_ARGUMENT : oi.available ? (uint32_t)SA1_OK :
+                                                                                  (uint32_t)SA1_ERR_UNSUPPORTED;
+        good += (uint32_t)st == want_st;
+        if ((uint32_t)st != want_st || g_verbose) {
+            printf("    %s: %s (want %s)%s\n", k[i].what, sa1_status_string(st), sa1_status_string((sa1_status)want_st),
+                   (uint32_t)st != want_st ? "  <--" : "");
+        }
+    }
+    CHECK(good == sizeof k / sizeof k[0], "%u of %u records got the status the 1.0 bounds give (switch id 32, line ring "
+          "word 32, armed word 16, spike count 17 refused; a word on an axis the type does not read refused; within "
+          "the bounds: taken, or SA1_ERR_UNSUPPORTED while the row is not available)", (unsigned)good,
+          (unsigned)(sizeof k / sizeof k[0]));
+    {
+        /* a word on an axis the type does not list is never stored: a SPRING with flags 0 and garbage words */
+        const sa1set_registry *R;
+        const sa1set_entry *e;
+        sa1_status st = rec_w(ctx, SA1_OBJTYPE_SPRING, 0, 0, 0, 0, 0x1234, 0x5678, 0x9ABC, 0, 0, &id);
+        R = sa1set_registry_of(ctx);
+        e = R != NULL ? sa1set_entry_of(R, id) : NULL;
+        CHECK(st == SA1_OK && e != NULL && e->rec.raw_ang[0] == 0 && e->rec.raw_ang[1] == 0 && e->rec.raw_ang[2] == 0 &&
+                  e->rec.flags == 0,
+              "a record's words without their flags are stored as 0 (rule 2: never a side effect of what the host left)");
+    }
+    clear_recs(ctx);
+}
+
+/* the jump panel records of a world: tasks running either exec */
+static uint32_t panels_live(const sa1g_world *w)
+{
+    return count_exec(w, X_JPANEL, NULL) + count_exec(w, X_JPANEL_RUN, NULL);
+}
+
+static void t_panels(sa1_context *ctx)
+{
+    sa1_character_id s, t2;
+    sa1g_world *w;
+    sa1set_world_info inf;
+    uint32_t i, faults0, live, ids[3], st_far, fault_off = 0, stuck = 0, live_off = 0, mode, cap0;
+    printf("panels (10.4, plan 3.3 R100.2): no panel 0 the world's kind runs, no panel tasks; the chain at any distance, "
+           "whole or not at all, in the window and the heap guard\n");
+    /* (a) panels 1 and 2, no panel 0: no panel task; Sonic jumps on panel 1's place */
+    clear_recs(ctx);
+    log_reset();
+    s = mk(ctx, SA1_CHAR_SONIC, 0, 0.5f, 0, 0, 0);
+    w = sa1_character_world(ctx, s);
+    ids[0] = rec(ctx, SA1_OBJTYPE_O_JPANEL, 0.0f, 0.0f, 0.0f, 1, 0, 0);
+    ids[1] = rec(ctx, SA1_OBJTYPE_O_JPANEL, 60.0f, 0.0f, 0.0f, 2, 0, 0);
+    run(ctx, s, 5, 0, 0, 0);
+    live = panels_live(w);
+    run(ctx, s, 1, 0, 0, SA1_BUTTON_JUMP);
+    run(ctx, s, 60, 0, 0, 0);
+    info_of(w, &inf);
+    CHECK(live == 0 && panels_live(w) == 0 && sa1w_set_world_slot(w, ids[0]) < 0 && sa1w_set_world_slot(w, ids[1]) < 0 &&
+              inf.panels_off > 0 && n_faults() == 0,
+          "panels 1 and 2 without a panel 0: no slot, no panel task (%u), %u panel records left out, no fault",
+          (unsigned)live, (unsigned)inf.panels_off);
+    sa1_character_destroy(ctx, s);
+    /* (b) the negative control: the same without the rule - the game's own 8C05E788 at the last panel (n = 0) */
+    sa1set_test_rules(ctx, 1, 0);
+    faults0 = (uint32_t)g_faults;
+    log_reset();
+    s = mk(ctx, SA1_CHAR_SONIC, 0, 0.5f, 0, 0, 0);
+    w = sa1_character_world(ctx, s);
+    run(ctx, s, 5, 0, 0, 0);
+    live_off = panels_live(w);
+    if (tick(ctx, s, 0, 0, SA1_BUTTON_JUMP) != 0) {
+        fault_off = 1;
+    }
+    for (i = 0; i < 240u && !fault_off; i++) {
+        if (tick(ctx, s, 0, 0, 0) != 0) {
+            fault_off = 1;
+            break;
+        }
+        mode = twp0(w) != 0 ? rd8(w, twp0(w)) : 0u;
+        stuck = (mode == 40u || mode == 41u) ? stuck + 1u : 0u;
+    }
+    fault_off |= n_faults() != 0;
+    g_faults = (int)faults0;            /* the control's fault is the expected outcome, not a failure of the run */
+    sa1_character_destroy(ctx, s);
+    sa1set_test_rules(ctx, 0, 0);
+    CHECK(live_off == 2u && (fault_off || stuck >= 120u), "negative control, the rule off: %u panel tasks, then %s "
+          "(%u steps in the panel modes at the end): the case the rule prevents", (unsigned)live_off,
+          fault_off ? "a guest fault" : "no fault", (unsigned)stuck);
+    /* (c) a panel 0 for Sonic only, panels 1 and 2 for everyone: a Tails world has no panel task, a Sonic world three */
+    clear_recs(ctx);
+    log_reset();
+    ids[0] = rec_ex(ctx, SA1_OBJTYPE_O_JPANEL, 120.0f, 0.0f, 0.0f, 0, 0, 0, 1u << SA1_CHAR_SONIC, 0.0f, NULL);
+    ids[1] = rec(ctx, SA1_OBJTYPE_O_JPANEL, 0.0f, 0.0f, 0.0f, 1, 0, 0);
+    ids[2] = rec(ctx, SA1_OBJTYPE_O_JPANEL, 60.0f, 0.0f, 0.0f, 2, 0, 0);
+    t2 = mk(ctx, SA1_CHAR_TAILS, 0, 0.5f, 0, 0, 0);
+    s = mk(ctx, SA1_CHAR_SONIC, 0, 0.5f, 300.0f, 0, 0);
+    run(ctx, t2, 5, 0, 0, 0);
+    run(ctx, s, 5, 0, 0, 0);
+    CHECK(panels_live(sa1_character_world(ctx, t2)) == 0 && panels_live(sa1_character_world(ctx, s)) == 3u &&
+              n_faults() == 0,
+          "panel 0 for Sonic only (RS.3): the Tails world %u panel tasks, the Sonic world %u",
+          (unsigned)panels_live(sa1_character_world(ctx, t2)), (unsigned)panels_live(sa1_character_world(ctx, s)));
+    sa1_character_destroy(ctx, t2);
+    sa1_character_destroy(ctx, s);
+    /* (d) the chain at any distance: panel 0 2,500 units away (beyond the window's 500 and the game's 2,000) */
+    clear_recs(ctx);
+    log_reset();
+    s = mk(ctx, SA1_CHAR_SONIC, 0, 0.5f, 0, 0, 0);
+    w = sa1_character_world(ctx, s);
+    ids[0] = rec(ctx, SA1_OBJTYPE_O_JPANEL, 2500.0f, 0.0f, 0.0f, 0, 0, 0);
+    ids[1] = rec(ctx, SA1_OBJTYPE_O_JPANEL, 0.0f, 0.0f, 0.0f, 1, 0, 0);
+    ids[2] = rec(ctx, SA1_OBJTYPE_O_JPANEL, 60.0f, 0.0f, 0.0f, 2, 0, 0);
+    run(ctx, s, 3, 0, 0, 0);
+    live = panels_live(w);
+    st_far = task_of(w, ids[0]) != 0;
+    run(ctx, s, 1, 0, 0, SA1_BUTTON_JUMP);
+    run(ctx, s, 300, 0, 0, 0);
+    CHECK(live == 3u && st_far && rd32(w, A_JUMPPANELS) != 0 && n_faults() == 0,
+          "panel 0 2,500 units away: the chain of 3 live at once (%u; panel 0 %s, B_8C78C4E0[0] %08X), a jump and 300 "
+          "pairs with no fault", (unsigned)live, st_far ? "live" : "missing", (unsigned)rd32(w, A_JUMPPANELS));
+    sa1_character_destroy(ctx, s);
+    /* (e) the budget: the chain whole or not at all */
+    clear_recs(ctx);
+    log_reset();
+    {
+        sa1_set_config c;
+        memset(&c, 0, sizeof c);
+        c.struct_size = sizeof c;
+        c.ring_window = 64;
+        c.box_window = 32;
+        c.margin = 100;
+        c.other_window = 2;
+        sa1_set_configure(ctx, &c);
+        s = mk(ctx, SA1_CHAR_SONIC, 0, 0.5f, 0, 0, 0);
+        w = sa1_character_world(ctx, s);
+        rec(ctx, SA1_OBJTYPE_O_JPANEL, 120.0f, 0.0f, 0.0f, 0, 0, 0);
+        rec(ctx, SA1_OBJTYPE_O_JPANEL, 0.0f, 0.0f, 0.0f, 1, 0, 0);
+        rec(ctx, SA1_OBJTYPE_O_JPANEL, 60.0f, 0.0f, 0.0f, 2, 0, 0);
+        cap0 = n_capacity(SA1_CAPACITY_SET_WINDOW, s);
+        run(ctx, s, 3, 0, 0, 0);
+        live = panels_live(w);
+        cap0 = n_capacity(SA1_CAPACITY_SET_WINDOW, s) - cap0;
+        c.other_window = 3;
+        sa1_set_configure(ctx, &c);
+        run(ctx, s, 3, 0, 0, 0);
+        CHECK(live == 0 && cap0 == 1u && panels_live(w) == 3u, "other_window 2, a chain of 3: none (%u live, %u "
+              "SET_WINDOW event); other_window 3: all three (%u)", (unsigned)live, (unsigned)cap0,
+              (unsigned)panels_live(w));
+        c.other_window = 64;
+        sa1_set_configure(ctx, &c);
+        sa1_character_destroy(ctx, s);
+    }
+    /* (f) the heap guard holds the whole chain or none of it, and lets it in at one step */
+    clear_recs(ctx);
+    log_reset();
+    {
+        uint32_t blocks[64], nb = 0, tot, largest, held, step_a = 0, step_b = 0, same_step = 1;
+        const sa1_set_event *ev;
+        call_req r;
+        s = mk(ctx, SA1_CHAR_SONIC, 0, 0.5f, 0, 0, 0);
+        w = sa1_character_world(ctx, s);
+        rec(ctx, SA1_OBJTYPE_RING, 0.0f, 6.0f, 2900.0f, 0, 0, 0);
+        run(ctx, s, 3, 0, 0, 0);
+        heap_of(w, &tot, &largest);
+        while (largest >= 32768u && nb < 64u) {
+            memset(&r, 0, sizeof r);
+            r.n = (int32_t)(largest >= 49152u ? 16384u : largest - 24576u);
+            sa1g_world_call(w, malloc_cb, &r);
+            if (r.ret == 0) {
+                break;
+            }
+            blocks[nb++] = r.ret;
+            heap_of(w, &tot, &largest);
+        }
+        ids[0] = rec(ctx, SA1_OBJTYPE_O_JPANEL, 120.0f, 0.0f, 0.0f, 0, 0, 0);
+        ids[1] = rec(ctx, SA1_OBJTYPE_O_JPANEL, 0.0f, 0.0f, 0.0f, 1, 0, 0);
+        ids[2] = rec(ctx, SA1_OBJTYPE_O_JPANEL, 60.0f, 0.0f, 0.0f, 2, 0, 0);
+        run(ctx, s, 5, 0, 0, 0);
+        held = panels_live(w);
+        for (i = 0; i < nb; i++) {
+            memset(&r, 0, sizeof r);
+            r.a = blocks[i];
+            sa1g_world_call(w, mfree_cb, &r);
+        }
+        run(ctx, s, 3, 0, 0, 0);
+        for (i = 0; i < 3u; i++) {
+            if (n_set(SA1_SET_EVENT_SPAWNED, ids[i], s, &ev) == 1u && ev != NULL) {
+                if (i == 0) {
+                    step_a = ev->step;
+                } else {
+                    same_step &= ev->step == step_a;
+                }
+                step_b = ev->step;
+            } else {
+                same_step = 0;
+            }
+        }
+        CHECK(largest < 32768u && held == 0 && panels_live(w) == 3u && same_step && n_faults() == 0,
+              "the heap below 32 KB (%u B): no panel of the chain spawns (%u); the heap back: all three at one step (%u, "
+              "steps %u .. %u)", (unsigned)largest, (unsigned)held, (unsigned)panels_live(w), (unsigned)step_a,
+              (unsigned)step_b);
+        sa1_character_destroy(ctx, s);
+    }
+    clear_recs(ctx);
+}
+
+static void t_atypes(sa1_context *ctx)
+{
+    static const struct { uint32_t type; float p[3]; } k[] = {
+        { SA1_OBJTYPE_C_CUBE, { 10, 10, 10 } }, { SA1_OBJTYPE_C_CYLINDER, { 10, 10, 10 } },
+        { SA1_OBJTYPE_C_SPHERE, { 10, 10, 10 } }, { SA1_OBJTYPE_WALL, { 10, 10, 10 } },
+        { SA1_OBJTYPE_SPRING, { 0, 0, 0 } }, { SA1_OBJTYPE_SPRINGB, { 0, 0, 0 } },
+        { SA1_OBJTYPE_O_SPRING_H, { 1, 0, 0 } }, { SA1_OBJTYPE_O_AXPNL, { 0, 0, 0 } },
+    };
+    sa1_character_id s;
+    sa1g_world *w;
+    uint32_t i, j, good = 0, id, tp;
+    float ymax = 0.0f, p[3];
+    printf("atypes (plan 6.3): each of 100-A's types from a record in a Sonic world: spawned with its exec, runs, leaves; "
+           "a spring under Sonic throws him; the capture's object execs; 256 others beside 200 rings and 100 boxes\n");
+    clear_recs(ctx);
+    log_reset();
+    s = mk(ctx, SA1_CHAR_SONIC, 0, 0.5f, 0, 0, 0);
+    w = sa1_character_world(ctx, s);
+    run(ctx, s, 2, 0, 0, 0);
+    for (i = 0; i < sizeof k / sizeof k[0]; i++) {
+        const sa1set_type *ty = sa1set_type_of(k[i].type);
+        int exec_ok = 0, ok;
+        id = rec(ctx, k[i].type, 60.0f, 0.0f, 60.0f, k[i].p[0], k[i].p[1], k[i].p[2]);
+        run(ctx, s, 3, 0, 0, 0);
+        tp = task_of(w, id);
+        for (j = 0; tp != 0 && j < SA1SET_MAX_EXECS && ty->execs[j] != 0; j++) {
+            exec_ok |= same(rd32(w, tp + 0x10u), ty->execs[j]);
+        }
+        run(ctx, s, 60, 0, 0, 0);
+        sa1_set_remove(ctx, id);
+        g_nrecs = 0;
+        run(ctx, s, 3, 0, 0, 0);
+        ok = tp != 0 && exec_ok && n_set(SA1_SET_EVENT_SPAWNED, id, s, NULL) == 1u &&
+             n_set(SA1_SET_EVENT_DESPAWNED, id, s, NULL) == 1u && task_of(w, id) == 0 && n_faults() == 0;
+        good += ok;
+        if (!ok || g_verbose) {
+            printf("    %s: task %08X exec %08X (%s), SPAWNED %u DESPAWNED %u, faults %u\n", ty->name, (unsigned)tp,
+                   tp ? (unsigned)rd32(w, tp + 0x10u) : 0u, exec_ok ? "the catalogue's" : "not the catalogue's",
+                   (unsigned)n_set(SA1_SET_EVENT_SPAWNED, id, s, NULL), (unsigned)n_set(SA1_SET_EVENT_DESPAWNED, id, s, NULL),
+                   (unsigned)n_faults());
+        }
+    }
+    CHECK(good == sizeof k / sizeof k[0], "%u of %u types spawned from a record with a catalogue exec, ran 60 pairs, left "
+          "with the record (SPAWNED / DESPAWNED once), no fault", (unsigned)good, (unsigned)(sizeof k / sizeof k[0]));
+    sa1_character_destroy(ctx, s);
+    /* a spring under Sonic's feet */
+    clear_recs(ctx);
+    log_reset();
+    s = mk(ctx, SA1_CHAR_SONIC, 0, 0.5f, 0, 0, 0);
+    w = sa1_character_world(ctx, s);
+    rec(ctx, SA1_OBJTYPE_SPRING, 0.0f, 0.0f, 0.0f, 0, 0, 0);
+    for (i = 0; i < 60u; i++) {
+        run(ctx, s, 1, 0, 0, 0);
+        ppos(w, p);
+        ymax = p[1] > ymax ? p[1] : ymax;
+    }
+    CHECK(ymax > 30.0f && n_faults() == 0, "a SPRING record under Sonic throws him: highest %.1f units (more than 30)",
+          (double)ymax);
+    sa1_character_destroy(ctx, s);
+    CHECK(sa1_capture_object_exec(X_SPRING) && sa1_capture_object_exec(0x8C067EFCu) &&
+              sa1_capture_object_exec(X_JPANEL_RUN) && sa1_capture_object_exec(0x8C05EFA0u) &&
+              sa1_capture_object_exec(0x8C059B48u) && !sa1_capture_object_exec(0x8C062640u),
+          "the capture's object execs come from the catalogue: SPRING, the wide spring's 8C067EFC, the panel's 8C05ECBE "
+          "and its effect 8C05EFA0, the dash panel; not O RELEASE (a later round)");
+    /* 256 others beside 200 rings and 100 boxes (plan 6.3) */
+    clear_recs(ctx);
+    log_reset();
+    {
+        sa1_set_config c;
+        sa1set_world_info inf;
+        uint32_t cubes, rings, boxes;
+        memset(&c, 0, sizeof c);
+        c.struct_size = sizeof c;
+        c.ring_window = SA1_SET_RING_WINDOW_MAX;
+        c.box_window = SA1_SET_BOX_WINDOW_MAX;
+        c.margin = 100;
+        c.other_window = SA1_SET_OTHER_WINDOW_MAX;
+        sa1_set_configure(ctx, &c);
+        s = mk(ctx, SA1_CHAR_SONIC, 0, 0.5f, 0, 0, 0);
+        w = sa1_character_world(ctx, s);
+        for (i = 0; i < 300u; i++) {
+            rec(ctx, SA1_OBJTYPE_C_CUBE, -280.0f + 32.0f * (float)(i % 18u), 40.0f, -280.0f + 32.0f * (float)(i / 18u), 1, 1, 1);
+        }
+        for (i = 0; i < 210u; i++) {
+            rec(ctx, SA1_OBJTYPE_RING, -200.0f + 20.0f * (float)(i % 21u), 6.0f, 100.0f + 20.0f * (float)(i / 21u), 0, 0, 0);
+        }
+        for (i = 0; i < 110u; i++) {
+            rec(ctx, SA1_OBJTYPE_ITEMBOX, -200.0f + 25.0f * (float)(i % 11u), 0.0f, -100.0f - 25.0f * (float)(i / 11u), 2, 0, 0);
+        }
+        run(ctx, s, 6, 0, 0, 0);
+        info_of(w, &inf);
+        cubes = count_exec(w, X_CUBE, NULL);
+        rings = count_exec(w, X_RING, NULL);
+        boxes = count_exec(w, X_GBOX, NULL);
+        CHECK(inf.other_units == SA1_SET_OTHER_WINDOW_MAX && inf.ring_units <= SA1_SET_RING_WINDOW_MAX &&
+                  inf.box_units <= SA1_SET_BOX_WINDOW_MAX && cubes <= SA1_SET_OTHER_WINDOW_MAX &&
+                  rings <= SA1_SET_RING_WINDOW_MAX && boxes <= SA1_SET_BOX_WINDOW_MAX && cubes > 200u &&
+                  n_capacity(SA1_CAPACITY_SET_WINDOW, s) >= 1u && n_faults() == 0,
+              "300 volumes, 210 rings, 110 boxes: other %u / %u units (%u volumes live), rings %u units (%u live), boxes %u "
+              "(%u live); the rest left out (SET_WINDOW); no fault", (unsigned)inf.other_units,
+              (unsigned)SA1_SET_OTHER_WINDOW_MAX, (unsigned)cubes, (unsigned)inf.ring_units, (unsigned)rings,
+              (unsigned)inf.box_units, (unsigned)boxes);
+        c.ring_window = 64;
+        c.box_window = 32;
+        c.other_window = 64;
+        sa1_set_configure(ctx, &c);
+        sa1_character_destroy(ctx, s);
+    }
+    clear_recs(ctx);
+}
+
+/* rule 8 with 100-A's volumes: the heap spent within one step */
+static void t_heapspend(sa1_context *ctx)
+{
+    sa1_character_id s;
+    sa1g_world *w;
+    uint32_t blocks[96], nb = 0, tot, largest, i, n_first = 0, first_step = 0, want, total, ids[40];
+    call_req r;
+    const sa1_set_event *ev;
+    printf("heapspend (11.2 rule 8): the heap is spent within the step - 40 volumes entering at once with %s\n",
+           "about 2 KB above the 32 KB headroom");
+    clear_recs(ctx);
+    log_reset();
+    s = mk(ctx, SA1_CHAR_SONIC, 0, 0.5f, 0, 0, 0);
+    w = sa1_character_world(ctx, s);
+    rec(ctx, SA1_OBJTYPE_RING, 0.0f, 6.0f, 2900.0f, 0, 0, 0);
+    run(ctx, s, 3, 0, 0, 0);
+    heap_of(w, &tot, &largest);
+    while (largest > 32768u + 2400u && nb < 96u) {
+        memset(&r, 0, sizeof r);
+        r.n = (int32_t)(largest >= 32768u + 2400u + 16384u ? 16384u : largest - (32768u + 2000u) - 16u);
+        if (r.n <= 0) {
+            break;
+        }
+        sa1g_world_call(w, malloc_cb, &r);
+        if (r.ret == 0) {
+            break;
+        }
+        blocks[nb++] = r.ret;
+        heap_of(w, &tot, &largest);
+    }
+    for (i = 0; i < 40u; i++) {
+        ids[i] = rec(ctx, SA1_OBJTYPE_C_CUBE, -100.0f + 25.0f * (float)(i % 8u), 40.0f, 50.0f + 25.0f * (float)(i / 8u), 1, 1, 1);
+    }
+    heap_of(w, &tot, &largest);
+    want = largest >= 32768u ? (largest - 32768u) / 200u + 1u : 0u;
+    want = want > 40u ? 40u : want;
+    run(ctx, s, 4, 0, 0, 0);
+    for (i = 0; i < 40u; i++) {
+        if (n_set(SA1_SET_EVENT_SPAWNED, ids[i], s, &ev) != 0 && ev != NULL && (first_step == 0 || ev->step < first_step)) {
+            first_step = ev->step;
+        }
+    }
+    for (i = 0; i < 40u; i++) {
+        n_first += n_set(SA1_SET_EVENT_SPAWNED, ids[i], s, &ev) != 0 && ev != NULL && ev->step == first_step;
+    }
+    CHECK(want >= 2u && want < 40u && n_first == want && n_capacity(SA1_CAPACITY_SET_HEAP, s) >= 1u && n_faults() == 0,
+          "the largest block %u B: %u volumes let in at the first step (the rule's %u: (largest - 32768) / 200 + 1), the "
+          "rest held (SET_HEAP), no fault", (unsigned)largest, (unsigned)n_first, (unsigned)want);
+    for (i = 0; i < nb; i++) {
+        memset(&r, 0, sizeof r);
+        r.a = blocks[i];
+        sa1g_world_call(w, mfree_cb, &r);
+    }
+    run(ctx, s, 4, 0, 0, 0);
+    for (i = 0, total = 0; i < 40u; i++) {
+        total += task_of(w, ids[i]) != 0;
+    }
+    CHECK(total == 40u && n_faults() == 0, "the heap back: all 40 live (%u)", (unsigned)total);
+    sa1_character_destroy(ctx, s);
+    clear_recs(ctx);
+}
+
+/* ==== 1.0.0-beta2 (lane b2-o-lib step 3): 100-B's rows (ids 14-24; sadc docs/research/gsa1_100_plan.md 3.3, 6.2 R100.1,
+ *      6.3; gsa1_100_set.md 11.2 rules 2, 3, 8, 9, 13.2; gsa1_100_b2.md M-10). ======================================== */
+#define X_SAVEPT      0x8C064F40u
+#define X_SWITCH      0x8C067480u
+#define X_IRONB       0x8C05BD00u
+#define X_IRONB_RUN   0x8C05BF42u
+#define X_ROCKET_H    0x8C063100u
+#define X_ROCKET_FLY  0x8C063ABCu
+#define A_SWFLAGS     0x8C78C5B4u   /* Uint8 B_8C78C5B4[32]: bit 0 on, bit 1 changed */
+#define A_CP_STORE    0x8C78C590u   /* the checkpoint store (36 bytes) */
+
+/* a record with raw words and a rotation (yaw in degrees; tilt_x in degrees about X first) near Sonic */
+static uint32_t rec_b(sa1_context *ctx, uint32_t type, float x, float y, float z, float p0, float p1, float p2,
+                      uint32_t flags, uint32_t wx, uint32_t wy, uint32_t wz, float yaw_deg, sa1_status *st_out)
+{
+    sa1_set_record r;
+    uint32_t id = 0;
+    sa1_status st;
+    memset(&r, 0, sizeof r);
+    r.struct_size = sizeof r;
+    r.type = type;
+    r.position[0] = x;
+    r.position[1] = y;
+    r.position[2] = z;
+    if (yaw_deg != 0.0f) {
+        yaw_matrix(yaw_deg, r.rotation);
+    }
+    r.params[0] = p0;
+    r.params[1] = p1;
+    r.params[2] = p2;
+    r.flags = flags;
+    r.raw_ang[0] = (uint16_t)wx;
+    r.raw_ang[1] = (uint16_t)wy;
+    r.raw_ang[2] = (uint16_t)wz;
+    r.user = 0x2000u + g_nrecs;
+    st = sa1_set_add(ctx, &r, &id);
+    if (st_out != NULL) {
+        *st_out = st;
+    } else if (st != SA1_OK) {
+        printf("  sa1_set_add: %s: %s\n", sa1_status_string(st), sa1_last_error(ctx));
+    }
+    if (st == SA1_OK && g_nrecs < MAX_RECS) {
+        g_recs[g_nrecs++] = id;
+    }
+    return id;
+}
+
+/* a word of the arena or of the extension segment 0x18, where the SET entries live (sa1_world_set.c; sa1g_world_rd32 reads
+   the arena only) */
+static uint32_t rdx32(const sa1g_world *w, uint32_t g)
+{
+    uint32_t v = 0, off = (g & ~3u) & 0xFFFFFFu;
+    if (w != NULL && ((g >> 24) & 31u) == SA1G_SEG_EXT) {
+        if (w->ext != NULL && (size_t)off + 4u <= w->ext_used) {
+            memcpy(&v, w->ext + off, 4);
+        }
+        return v;
+    }
+    return rd32(w, g);
+}
+
+static uint32_t rdx16(const sa1g_world *w, uint32_t g)
+{
+    return (rdx32(w, g & ~3u) >> (8u * (g & 2u))) & 0xFFFFu;
+}
+
+static float rdxf(const sa1g_world *w, uint32_t g)
+{
+    uint32_t v = rdx32(w, g);
+    float f;
+    memcpy(&f, &v, 4);
+    return f;
+}
+
+/* the SET entry of a record's slot in a world (guest address in segment 0x18; 0: no slot) */
+static uint32_t entry_of(const sa1g_world *w, uint32_t id)
+{
+    int32_t k = sa1w_set_world_slot(w, id);
+    return k < 0 ? 0u : rd32(w, A_COND + 0x10u * (uint32_t)k + 8u);
+}
+
+/* the capture records of the last pair whose exec is one of a type's execs */
+static uint32_t cap_by_type(sa1_context *ctx, sa1_character_id s, uint32_t type, uint32_t kind_only, uint32_t *n_kind)
+{
+    const sa1set_type *ty = sa1set_type_of(type);
+    const sa1_cap_rec *recs = NULL;
+    uint32_t n = sa1_capture_records(sa1_character_capture(ctx, s), &recs), i, j, c = 0, ck = 0;
+    for (i = 0; i < n && recs != NULL; i++) {
+        for (j = 0; j < SA1SET_MAX_EXECS && ty->execs[j] != 0; j++) {
+            if (same(recs[i].exec, ty->execs[j])) {
+                c++;
+                ck += recs[i].kind == kind_only;
+                break;
+            }
+        }
+    }
+    if (n_kind != NULL) {
+        *n_kind = ck;
+    }
+    return c;
+}
+
+static void t_btypes(sa1_context *ctx)
+{
+    static const struct {
+        uint32_t type;
+        float p[3];
+        uint32_t flags, wx, wy, wz;
+    } k[] = {
+        { SA1_OBJTYPE_O_SAVE_POINT, { 0, 0, 0 }, 0, 0, 0, 0 },
+        { SA1_OBJTYPE_O_SWITCH, { 0, 3, 60 }, 0, 0, 0, 0 },
+        { SA1_OBJTYPE_O_LINE_RING, { 100, 0, 0 }, SA1_SET_REC_RAW_X, 3, 0, 0 },
+        { SA1_OBJTYPE_O_LINE_RING_V, { 0, 40, 0 }, SA1_SET_REC_RAW_X, 5, 0, 0 },
+        { SA1_OBJTYPE_O_TOGE, { 3, 0, 3 }, SA1_SET_REC_RAW_X, 0, 0, 0 },
+        { SA1_OBJTYPE_O_IRONB, { 5, 0, 1 }, SA1_SET_REC_RAW_Y, 0, 0x100, 0 },
+        { SA1_OBJTYPE_O_FEBJG, { 40, 2, 0 }, 0, 0, 0, 0 },
+        { SA1_OBJTYPE_ROCKET_H, { 360, 60, 60 }, 0, 0, 0, 0 },
+        { SA1_OBJTYPE_ROCKET_V, { 60, 300, 60 }, 0, 0, 0, 0 },
+        { SA1_OBJTYPE_ROCKET_HS, { 360, 60, 60 }, SA1_SET_REC_RAW_X, 2, 0, 0 },
+        { SA1_OBJTYPE_ROCKET_VS, { 60, 300, 60 }, SA1_SET_REC_RAW_X, 2, 0, 0 },
+    };
+    sa1_character_id s;
+    sa1g_world *w;
+    uint32_t i, j, good = 0, id, tp, av = 0;
+    printf("btypes (plan 6.3): each of 100-B's types (14-24) from a record in a Sonic world: spawned with its exec, runs, "
+           "leaves\n");
+    for (i = SA1_OBJTYPE_O_SAVE_POINT; i <= SA1_OBJTYPE_ROCKET_VS; i++) {
+        sa1_object_info oi;
+        memset(&oi, 0, sizeof oi);
+        oi.struct_size = sizeof oi;
+        sa1_object_info_get(ctx, i, &oi);
+        av += oi.available;
+    }
+    CHECK(av == 11u, "100-B's rows 14-24 available: %u of 11 (their code landed; the library runs them)", (unsigned)av);
+    if (av != 11u) {
+        return;
+    }
+    clear_recs(ctx);
+    log_reset();
+    s = mk(ctx, SA1_CHAR_SONIC, 0, 0.5f, 0, 0, 0);
+    w = sa1_character_world(ctx, s);
+    run(ctx, s, 2, 0, 0, 0);
+    for (i = 0; i < sizeof k / sizeof k[0]; i++) {
+        const sa1set_type *ty = sa1set_type_of(k[i].type);
+        int exec_ok = 0, ok;
+        id = rec_b(ctx, k[i].type, 60.0f, 0.0f, 60.0f, k[i].p[0], k[i].p[1], k[i].p[2], k[i].flags, k[i].wx, k[i].wy,
+                   k[i].wz, 0.0f, NULL);
+        run(ctx, s, 3, 0, 0, 0);
+        tp = task_of(w, id);
+        for (j = 0; tp != 0 && j < SA1SET_MAX_EXECS && ty->execs[j] != 0; j++) {
+            exec_ok |= same(rd32(w, tp + 0x10u), ty->execs[j]);
+        }
+        run(ctx, s, 60, 0, 0, 0);
+        sa1_set_remove(ctx, id);
+        g_nrecs = 0;
+        run(ctx, s, 3, 0, 0, 0);
+        ok = tp != 0 && exec_ok && n_set(SA1_SET_EVENT_SPAWNED, id, s, NULL) == 1u &&
+             n_set(SA1_SET_EVENT_DESPAWNED, id, s, NULL) == 1u && task_of(w, id) == 0 && n_faults() == 0;
+        good += ok;
+        if (!ok || g_verbose) {
+            printf("    %s: task %08X exec %08X (%s), SPAWNED %u DESPAWNED %u, faults %u\n", ty->name, (unsigned)tp,
+                   tp ? (unsigned)rd32(w, tp + 0x10u) : 0u, exec_ok ? "the catalogue's" : "not the catalogue's",
+                   (unsigned)n_set(SA1_SET_EVENT_SPAWNED, id, s, NULL), (unsigned)n_set(SA1_SET_EVENT_DESPAWNED, id, s, NULL),
+                   (unsigned)n_faults());
+        }
+    }
+    CHECK(good == sizeof k / sizeof k[0], "%u of %u types spawned from a record with a catalogue exec, ran 60 pairs, left "
+          "with the record, no fault", (unsigned)good, (unsigned)(sizeof k / sizeof k[0]));
+    sa1_character_destroy(ctx, s);
+    clear_recs(ctx);
+}
+
+/* 11.2 rules 2 and 3 in a world: the SET entry's words and a point scl */
+static void t_bwords(sa1_context *ctx)
+{
+    sa1_character_id s;
+    sa1g_world *w;
+    uint32_t a, b, c, d, e, f;
+    uint32_t ea, eb, ec, ed, ee, ef;
+    float want[3], got[3], prm[3] = { 300.0f, 80.0f, -40.0f };
+    printf("bwords (11.2 rules 2, 3): the words reach the SET entry as given; a raw axis without its flag is 0 whatever "
+           "the rotation; a point scl is converted like the position\n");
+    clear_recs(ctx);
+    log_reset();
+    s = mk(ctx, SA1_CHAR_SONIC, 0, 0.5f, 0, 0, 0);
+    w = sa1_character_world(ctx, s);
+    a = rec_b(ctx, SA1_OBJTYPE_O_LINE_RING, 50, 0, 50, 100, 0, 0, SA1_SET_REC_RAW_X, 7, 0, 0, 90.0f, NULL);
+    b = rec_b(ctx, SA1_OBJTYPE_O_LINE_RING, 50, 0, -50, 100, 0, 0, 0, 7, 0, 0, 90.0f, NULL);    /* no flag: X is 0 */
+    c = rec_b(ctx, SA1_OBJTYPE_O_TOGE, -50, 0, 50, 2, 0, 2, SA1_SET_REC_RAW_X, 0xC000, 0, 0, 0.0f, NULL);
+    d = rec_b(ctx, SA1_OBJTYPE_O_IRONB, -50, 0, -50, 5, 0, 1, SA1_SET_REC_RAW_Y, 0, 0x300, 0, 90.0f, NULL);
+    e = rec_b(ctx, SA1_OBJTYPE_O_FEBJG, 80, 0, 0, 40, 2, 0, SA1_SET_REC_RAW_Z, 0, 0, 1, 0.0f, NULL);
+    f = rec_b(ctx, SA1_OBJTYPE_ROCKET_H, -80, 10, 0, prm[0], prm[1], prm[2], 0, 0, 0, 0, 0.0f, NULL);
+    run(ctx, s, 2, 0, 0, 0);
+    ea = entry_of(w, a);
+    eb = entry_of(w, b);
+    ec = entry_of(w, c);
+    ed = entry_of(w, d);
+    ee = entry_of(w, e);
+    ef = entry_of(w, f);
+    CHECK(ea && eb && rdx16(w, ea + 2u) == 7u && rdx16(w, ea + 4u) == 0x4000u && rdx16(w, ea + 6u) == 0u &&
+              rdx16(w, eb + 2u) == 0u && rdx16(w, eb + 4u) == 0x4000u,
+          "O LINE RING, a yaw of 90 degrees: with its flag ang (%04X, %04X, %04X) = (7, 4000, 0); without it X %04X (0)",
+          (unsigned)rdx16(w, ea + 2u), (unsigned)rdx16(w, ea + 4u), (unsigned)rdx16(w, ea + 6u), (unsigned)rdx16(w, eb + 2u));
+    CHECK(ec && ed && ee && rdx16(w, ec + 2u) == 0xC000u && rdx16(w, ed + 4u) == 0x300u && rdx16(w, ed + 2u) == 0u &&
+              rdx16(w, ee + 6u) == 1u,
+          "O TOGE X %04X (C000); O IRONB Y %04X (300: the word, not its yaw of 90 degrees), X %04X; O FeBJG Z %04X (1)",
+          (unsigned)rdx16(w, ec + 2u), (unsigned)rdx16(w, ed + 4u), (unsigned)rdx16(w, ed + 2u), (unsigned)rdx16(w, ee + 6u));
+    sa1w_set_point(&ctx->coords, prm, want);
+    got[0] = rdxf(w, ef + 20u);
+    got[1] = rdxf(w, ef + 24u);
+    got[2] = rdxf(w, ef + 28u);
+    CHECK(ef && !memcmp(got, want, sizeof got), "Rocket H's scl (%g, %g, %g) = st_point of its target (%g, %g, %g)",
+          (double)got[0], (double)got[1], (double)got[2], (double)want[0], (double)want[1], (double)want[2]);
+    sa1_character_destroy(ctx, s);
+    clear_recs(ctx);
+}
+
+/* M-10, R100.1: the rockets' launcher and flying part, and the switch's base and button through 8C638DEC, leave draws */
+static void t_bcapture(sa1_context *ctx)
+{
+    sa1_character_id s;
+    uint32_t sw_all = 0, sw_nj = 0, rk = 0, fly = 0, i, nrec;
+    const sa1_cap_rec *recs = NULL;
+    printf("bcapture (R100.1, M-10): the capture holds the rockets' and the switch's draws (8C0663CA real, 8C638DEC a "
+           "runtime draw)\n");
+    clear_recs(ctx);
+    log_reset();
+    s = mk(ctx, SA1_CHAR_SONIC, 0, 0.5f, 0, 0, 0);
+    rec_b(ctx, SA1_OBJTYPE_O_SWITCH, 40, 0, 0, 0, 3, 60, 0, 0, 0, 0, 0.0f, NULL);
+    rec_b(ctx, SA1_OBJTYPE_ROCKET_H, 60, 10, 20, 360, 70, 20, 0, 0, 0, 0, 0.0f, NULL);
+    run(ctx, s, 8, 0, 0, 0);
+    sw_all = cap_by_type(ctx, s, SA1_OBJTYPE_O_SWITCH, SA1_CAP_NJMODEL, &sw_nj);
+    rk = cap_by_type(ctx, s, SA1_OBJTYPE_ROCKET_H, 0, NULL);
+    nrec = sa1_capture_records(sa1_character_capture(ctx, s), &recs);
+    for (i = 0; i < nrec && recs != NULL; i++) {
+        fly += same(recs[i].exec, X_ROCKET_FLY);
+    }
+    CHECK(sw_nj >= 2u && rk >= 1u && fly >= 1u && n_faults() == 0, "the switch: %u draws, %u of them njDrawModel records "
+          "of 8C638DEC (base and button: at least 2); Rocket H: %u draws (the launcher), %u by the flying part (8C063ABC)",
+          (unsigned)sw_all, (unsigned)sw_nj, (unsigned)rk, (unsigned)fly);
+    sa1_character_destroy(ctx, s);
+    clear_recs(ctx);
+}
+
+/* the checkpoint (R100.12): lit by player 0 -> BROKEN from the slot's 0x0004; USED forced: a new world's checkpoint starts lit */
+static void t_bcheckpoint(sa1_context *ctx)
+{
+    sa1_character_id s;
+    sa1g_world *w;
+    uint32_t id, tp, mode_lit, brk, cond;
+    printf("bcheckpoint (plan 3.3, R100.12): touched, lit, reported from the slot; forced USED: lit at start in a new world\n");
+    clear_recs(ctx);
+    log_reset();
+    s = mk(ctx, SA1_CHAR_SONIC, 0, 0.5f, 0, 0, 0);
+    w = sa1_character_world(ctx, s);
+    id = rec_b(ctx, SA1_OBJTYPE_O_SAVE_POINT, 30.0f, 0, lane_z(30.0f), 0, 0, 0, 0, 0, 0, 0, 90.0f, NULL);
+    run(ctx, s, 3, 0, 0, 0);
+    run(ctx, s, 40, 0, 1.0f, 0);            /* the stick forward (camera yaw 0): along +X, through it on his line */
+    run(ctx, s, 10, 0, 0, 0);
+    brk = n_set(SA1_SET_EVENT_BROKEN, id, s, NULL);
+    cond = cond_of(w, id);
+    CHECK(brk == 1u && (cond & 0x0004u) && n_faults() == 0, "Sonic runs through it: one BROKEN event (%u), the condition "
+          "%04X has 0x0004", (unsigned)brk, (unsigned)cond);
+    sa1_character_destroy(ctx, s);
+    sa1_set_state(ctx, id, SA1_SET_STATE_PRESENT | SA1_SET_STATE_USED, 0);
+    s = mk(ctx, SA1_CHAR_SONIC, -100.0f, 0.5f, 0, 0, 0);
+    w = sa1_character_world(ctx, s);
+    run(ctx, s, 4, 0, 0, 0);
+    tp = task_of(w, id);
+    mode_lit = tp ? task_mode(w, tp) : 0xEEu;
+    CHECK(tp != 0 && mode_lit == 3u && (cond_of(w, id) & 0x0004u) && n_set(SA1_SET_EVENT_BROKEN, id, s, NULL) == 0,
+          "USED forced, a new world: the checkpoint starts lit (mode %u, 3 = lit; condition %04X), no BROKEN event of its own",
+          (unsigned)mode_lit, (unsigned)cond_of(w, id));
+    sa1_character_destroy(ctx, s);
+    clear_recs(ctx);
+}
+
+/* rules 8 and 9 with 100-B's heavy rows: iron balls (heap) and the land pool (switches, balls, rockets) */
+static void t_bheavy(sa1_context *ctx)
+{
+    sa1_character_id s;
+    sa1g_world *w;
+    sa1set_world_info inf;
+    sa1_set_config c;
+    uint32_t i, live, live2, nb, fit, nheld, htot = 0, hlarge = 0, ids[64];
+    uint8_t held[64];
+    printf("bheavy (11.2 rules 8, 9): iron balls at arm 50 beyond the game heap and 64 at arm 5 entering at once; 300 "
+           "switches, 300 balls and 256 rockets: the land pool\n");
+    memset(&c, 0, sizeof c);
+    c.struct_size = sizeof c;
+    c.ring_window = 64;
+    c.box_window = SA1_SET_BOX_WINDOW_MAX;
+    c.margin = 100;
+    c.other_window = SA1_SET_OTHER_WINDOW_MAX;
+    sa1_set_configure(ctx, &c);
+    /* iron balls at arm 50, two balls each (24,288 bytes by set 11.1), four more than the world's game heap lets through:
+       rule 8 lets a unit through while its largest free block less SA1_SET_HEAP_HEADROOM covers the bytes already let
+       through in the step */
+    clear_recs(ctx);
+    log_reset();
+    s = mk(ctx, SA1_CHAR_SONIC, 0, 0.5f, 0, 0, 0);
+    w = sa1_character_world(ctx, s);
+    run(ctx, s, 2, 0, 0, 0);
+    heap_of(w, &htot, &hlarge);
+    fit = hlarge >= SA1_SET_HEAP_HEADROOM ? (hlarge - SA1_SET_HEAP_HEADROOM) / 24288u + 1u : 0u;
+    nb = fit + 4u > 64u ? 64u : fit + 4u;
+    for (i = 0; i < nb; i++) {
+        ids[i] = rec_b(ctx, SA1_OBJTYPE_O_IRONB, -140.0f + 40.0f * (float)(i % 8u), 0, -140.0f + 40.0f * (float)(i / 8u), 50,
+                       0, 0, SA1_SET_REC_RAW_Y, 0, 0x100, 0, 0.0f, NULL);
+    }
+    run(ctx, s, 6, 0, 0, 0);
+    for (i = 0, live = 0; i < nb; i++) {
+        held[i] = task_of(w, ids[i]) == 0;
+        live += !held[i];
+    }
+    CHECK(fit + 4u <= 64u && live > 0u && live < nb && n_capacity(SA1_CAPACITY_SET_HEAP, s) >= 1u && n_faults() == 0,
+          "%u balls at arm 50 (the heap's largest free block %u of %u free bytes: %u fit above the headroom): %u live, the "
+          "rest held (SET_HEAP), no fault (CCL_Init never reached with an empty heap)", (unsigned)nb, (unsigned)hlarge,
+          (unsigned)htot, (unsigned)fit, (unsigned)live);
+    for (i = 0; i < nb; i++) {
+        if (!held[i]) {
+            sa1_set_remove(ctx, ids[i]);
+        }
+    }
+    run(ctx, s, 8, 0, 0, 0);
+    for (i = 0, live2 = 0, nheld = 0; i < nb; i++) {
+        if (held[i]) {
+            nheld++;
+            live2 += task_of(w, ids[i]) != 0;
+        }
+    }
+    CHECK(live2 > 0u && n_faults() == 0, "the live ones removed: held balls arrive as others leave (%u of the %u held live)",
+          (unsigned)live2, (unsigned)nheld);
+    sa1_character_destroy(ctx, s);
+    /* 64 balls at arm 5 */
+    clear_recs(ctx);
+    log_reset();
+    s = mk(ctx, SA1_CHAR_SONIC, 0, 0.5f, 0, 0, 0);
+    w = sa1_character_world(ctx, s);
+    run(ctx, s, 2, 0, 0, 0);
+    for (i = 0; i < 64u; i++) {
+        ids[i] = rec_b(ctx, SA1_OBJTYPE_O_IRONB, -280.0f + 70.0f * (float)(i % 8u), 0, -280.0f + 70.0f * (float)(i / 8u), 5, 0,
+                       1, SA1_SET_REC_RAW_Y, 0, 0x100, 0, 0.0f, NULL);
+    }
+    run(ctx, s, 10, 0, 0, 0);
+    info_of(w, &inf);
+    CHECK(n_faults() == 0 && inf.other_units <= SA1_SET_OTHER_WINDOW_MAX && inf.land_units <= SA1_SET_LAND_MAX,
+          "64 balls at arm 5: no fault, other units %u, land %u", (unsigned)inf.other_units, (unsigned)inf.land_units);
+    sa1_character_destroy(ctx, s);
+    /* the land pool: 300 switches, 300 balls, 256 rockets all within reach */
+    clear_recs(ctx);
+    log_reset();
+    s = mk(ctx, SA1_CHAR_SONIC, 0, 0.5f, 0, 0, 0);
+    w = sa1_character_world(ctx, s);
+    for (i = 0; i < 300u; i++) {
+        rec_b(ctx, SA1_OBJTYPE_O_SWITCH, -290.0f + 20.0f * (float)(i % 30u), 0, -290.0f + 20.0f * (float)(i / 30u), 0,
+              (float)(i % 32u), 60, 0, 0, 0, 0, 0.0f, NULL);
+        rec_b(ctx, SA1_OBJTYPE_O_IRONB, -285.0f + 20.0f * (float)(i % 30u), 0, -285.0f + 20.0f * (float)(i / 30u), 0, 0, 1,
+              0, 0, 0, 0, 0.0f, NULL);
+    }
+    for (i = 0; i < 256u; i++) {
+        rec_b(ctx, SA1_OBJTYPE_ROCKET_V, -280.0f + 35.0f * (float)(i % 16u), 30, -280.0f + 35.0f * (float)(i / 16u), 0, 400,
+              0, 0, 0, 0, 0, 0.0f, NULL);
+    }
+    run(ctx, s, 8, 0, 0, 0);
+    info_of(w, &inf);
+    CHECK(inf.land_units <= SA1_SET_LAND_MAX && inf.refused_land > 0u && n_faults() == 0,
+          "300 switches, 300 balls, 256 rockets: %u land entries in the window (at most %u), %u records left out by the "
+          "land, no fault (8C052A1E never NULL to a caller without a test)", (unsigned)inf.land_units,
+          (unsigned)SA1_SET_LAND_MAX, (unsigned)inf.refused_land);
+    sa1_character_destroy(ctx, s);
+    c.box_window = 32;
+    c.other_window = 64;
+    sa1_set_configure(ctx, &c);
+    clear_recs(ctx);
+}
+
+/* the switch flags by id (plan 3.3) and a listener of the same id */
+static void t_bswitch(sa1_context *ctx)
+{
+    sa1_character_id s;
+    sa1g_world *w;
+    uint32_t sw, line, flags_before, flags_after, kids = 0, alive = 0, i, tp;
+    printf("bswitch (plan 3.3): Sonic on a switch: its flag by id in B_8C78C5B4, and a ring line of the same id makes "
+           "its rings\n");
+    clear_recs(ctx);
+    log_reset();
+    s = mk(ctx, SA1_CHAR_SONIC, 0, 0.5f, 0, 0, 0);
+    w = sa1_character_world(ctx, s);
+    run(ctx, s, 2, 0, 0, 0);
+    flags_before = rd8(w, A_SWFLAGS + 9u);
+    sw = rec_b(ctx, SA1_OBJTYPE_O_SWITCH, 0, 0, 0, 3, 9, 60, 0, 0, 0, 0, 0.0f, NULL);      /* kind 3: on for good */
+    line = rec_b(ctx, SA1_OBJTYPE_O_LINE_RING, 60, 10, 60, 100, 0, 0, SA1_SET_REC_RAW_X, 9, 0, 0, 0.0f, NULL);
+    for (i = 0; i < 60u; i++) {
+        run(ctx, s, 1, 0, 0, 0);
+    }
+    flags_after = rd8(w, A_SWFLAGS + 9u);
+    tp = task_of(w, line);
+    kids = tp ? children_of(w, tp, &alive) : 0u;
+    CHECK(sw && line && !(flags_before & 1u) && (flags_after & 1u) && kids > 0u && n_faults() == 0,
+          "flag 9: %02X -> %02X (bit 0: on); the ring line of id 9 has %u rings (%u RING tasks)", (unsigned)flags_before,
+          (unsigned)flags_after, (unsigned)kids, (unsigned)alive);
+    sa1_character_destroy(ctx, s);
+    clear_recs(ctx);
+}
+
 static const test_case k_tests[] = {
     { "catalogue", t_catalogue }, { "norecords", t_norecords }, { "rings", t_rings }, { "groups", t_groups },
    
@@ -3991,6 +5065,10 @@ static const test_case k_tests[] = {
     { "r8", t_r8 }, { "r9", t_r9 }, { "r10", t_r10 }, { "r11", t_r11 }, { "r12", t_r12 }, { "bigcircle", t_bigcircle },
     { "underfill", t_underfill }, { "idwrap", t_idwrap },
    
+    /* 1.0.0-beta2 (b2-o-lib): the catalogue 1.0 */
+    { "cat10", t_cat10 }, { "words", t_words }, { "panels", t_panels }, { "atypes", t_atypes }, { "heapspend", t_heapspend },
+    { "btypes", t_btypes }, { "bwords", t_bwords }, { "bcapture", t_bcapture }, { "bcheckpoint", t_bcheckpoint },
+    { "bheavy", t_bheavy }, { "bswitch", t_bswitch },
     /* TESTS_MORE */
 };
 

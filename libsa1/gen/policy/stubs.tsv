@@ -63,12 +63,14 @@
 8C01E32A	func_8C01E32A	v:p,p	void	FISHING's camera against the land: a host decision, the host traces the shown view (fish098.md 4.3)
 8C01FB98	func_8C01FB98	v:	address-only	camera function handed to the camera hooks 8C01AD2C/8C01ABDC (void stubs, design 10.5): only its address is used; the original camera system calls it, libsa1 never does; ref: 0 calls in the 15 scripts; reach: SonicMain, TailsMain
 8C01FD6C	func_8C01FD6C	v:	address-only	camera function handed to the camera hooks 8C01AD2C/8C01ABDC (void stubs, design 10.5): only its address is used; the original camera system calls it, libsa1 never does; ref: 0 calls in the 15 scripts; reach: SonicMain, TailsMain
+8C0211AC	func_8C0211AC	v:	address-only	B2 LANDING 4 (R100.7): the rockets' code 8C063E4A hands its address to 8C01AD2C (the EVENT camera push, lowered); LIB reports SA1_CAMKIND_OTHER and never calls it
 8C0213E0	func_8C0213E0	v:p,i32,i32	void	camera hook (design 4.4/10.5: the camera adapter task replaces the camera system; the player code does not read back what these set); ref: 0 calls in the 15 scripts; reach: none from the mains / step
 8C021700	func_8C021700	v:p	address-only	camera function handed to the camera hooks 8C01AD2C/8C01ABDC (void stubs, design 10.5): only its address is used; the original camera system calls it, libsa1 never does; ref: 0 calls in the 15 scripts; reach: SonicMain
 8C023360	func_8C023360	v:	address-only	camera function handed to the camera hooks 8C01AD2C/8C01ABDC (void stubs, design 10.5): only its address is used; the original camera system calls it, libsa1 never does; ref: 3103 calls in steps in 9/15 scripts; reach: TailsMain
 8C026D40	func_8C026D40	v:i8	fatal	called only by code_8C015EE0.c (small animals / stage objects); not on a character path; ref: 0 calls in the 15 scripts; reach: none from the mains / step
 8C02E720	func_8C02E720	v:	fatal	called only by code_8C010180.c (boot / system init); not on a character path; ref: 0 calls in the 15 scripts; reach: none from the mains / step
 8C02E7E4	func_8C02E7E4	v:	void	landtable drawing (8C051E56 / the landtable manager display): draw only; ref: 56578 calls in steps in 8/15 scripts; reach: none from the mains / step
+8C034C80	func_8C034C80	i32:i32,p,...	fatal	B1 LANDING 4: O SWITCH edit-mode print (a vsprintf into B_8C747718, then njPrintC), called only when 8C042DC4 (ret 0) is non-zero, so libsa1 never reaches the call; variadic, so only fatal fits its signature (gen_stubs.py Sig has no '...')
 8C034DE0	func_8C034DE0	v:	void	demo input recorder / player of the pad update 8C050BE4: it returns at once while D_8C19A8D8 == 0 (the value in 1ST_READ.BIN; only debug code sets it), so the reference calls (every step) do nothing; ref: 6446 calls in steps in 15/15 scripts; reach: pad 8C050BE4; the original draws rand
 8C037108	func_8C037108	v:p	void	landtable drawing (8C051E56 / the landtable manager display): draw only; ref: 0 calls in the 15 scripts; reach: none from the mains / step
 8C038BB8	func_8C038BB8	v:f32,f32,f32	void	light / palette setup of the stage light code (8C0130F8 / 8C011EA6, every step in the references): draw state only; ref: 6431 calls in steps in 15/15 scripts; reach: none from the mains / step
@@ -103,11 +105,8 @@
 8C051E00	func_8C051E00	v:p	void	landtable drawing (8C051E56 / the landtable manager display): draw only; ref: 0 calls in the 15 scripts; reach: none from the mains / step
 8C053940	func_8C053940	v:	fatal	called only by code_8C0100A0.c (boot / system init); not on a character path; ref: 0 calls in the 15 scripts; reach: none from the mains / step; the original draws rand
 8C05E612	func_8C05E612	v:p	fatal	called only by code_8C05D9C0.c (small animals / stage objects); not on a character path; ref: 0 calls in the 15 scripts; reach: none from the mains / step
-8C05EFBA	func_8C05EFBA	v:p	freetask	exec of a transient effect / manager task created by decompiled code with CreateElementalTask (design 10.5: an exec stub frees its own task, so the task pool does not leak); ref: 0 calls in the 15 scripts; reach: AmyMain, KnucklesMain, SonicMain, TailsMain
 8C062620	func_8C062620	i32:	fatal	goal capsule state (stage clear / race end) read by Tails' per-level set-up 8C0BFAEE (sadc code_8C0BF804.c:258-259; not by the board exec 8C0BF804): game flow, no constant fits; ref: 0 calls in the 15 scripts; reach: none from the mains / step
 8C062704	func_8C062704	p:	fatal	goal capsule state (stage clear / race end) read by Tails' per-level set-up 8C0BFAEE (sadc code_8C0BF804.c:258-259; not by the board exec 8C0BF804): game flow, no constant fits; ref: 0 calls in the 15 scripts; reach: none from the mains / step
-8C064EF6	func_8C064EF6	v:p,p	void	store a checkpoint (pos, ang, time, stage) for the respawn: the host owns respawns; ref: 0 calls in the 15 scripts; reach: BigMain
-8C0663CA	func_8C0663CA	v:p	void	display function (item box, HUD number, task disp, Big's fishing rod/line, Zero display): draws only; ref: 517 calls in steps in 2/15 scripts; reach: none from the mains / step
 8C06BEA0	func_8C06BEA0	v:p	fatal	called only by code_8C06C02A.c (player helper); not on a character path; ref: 0 calls in the 15 scripts; reach: none from the mains / step
 8C083818	func_8C083818	v:p	fatal	called only by code_8C082D60.c(addr) (stage / act / event code); not on a character path; ref: 0 calls in the 15 scripts; reach: none from the mains / step
 8C0839EC	func_8C0839EC	i32:p	fatal	called only by code_8C082FD4.c code_8C084324.c code_8C084BA0.c (stage / act / event code); not on a character path; ref: 0 calls in the 15 scripts; reach: none from the mains / step
@@ -238,6 +237,7 @@
 8C640540	func_8C640540	v:p	void	the camera task's view: always zero, the frame loads it (charsel098.md 5.3)
 8C640684	func_8C640684	v:p,f32,f32,f32	void	the camera task's view: always zero, the frame loads it (charsel098.md 5.3)
 8C640DE2	func_8C640DE2	v:i32,i32,i32	fatal	called only by code_8C012520.c code_8C013860.c (debug disc listing, front end / 2D screens); not on a character path; ref: 0 calls in the 15 scripts; reach: none from the mains / step
+8C640F38	func_8C640F38	v:i32,f32,i32	void	A LANDING 4: O AXPNL's edit-mode text, a debug print of a float (njPrintF's argument order), called only after 8C042DC4, which is ret 0, so libsa1 never reaches the call; void, not an rt no-op beside njPrintC (round b2's choice)
 8C6418E8	func_8C6418E8	v:i32,i32	fatal	called only by code_8C0109E0.c (boot / system init); not on a character path; ref: 0 calls in the 15 scripts; reach: none from the mains / step
 8C900F2C	ADVERTISE__func_8C900F2C	u8:i32	fatal	never reached by a front end (Trial list; charsel098.md 5.3)
 8C900F86	ADVERTISE__func_8C900F86	u8:i32	fatal	never reached by a front end (Trial list; charsel098.md 5.3)

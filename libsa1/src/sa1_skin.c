@@ -113,6 +113,9 @@ typedef struct sa1k_state {
     struct sk_file *file;
     int32_t released;
     uint32_t generation;
+    /* 1.0.0-beta2 (lane b2-1c-lib): a file skin with a kept SUPER_BODY: the base's Super body's models (the charset's, physical) by node, tagged Super in the note */
+    sk_lookup sstatics[SA1K_NODES];
+    uint32_t num_sstatics;
 } sa1k_state;
 
 /* round 1.0.0-beta1a: an append, for the 60 Hz frames (sa1k_frame): the buffer and its vertex count after it, whether the pair showed the drawn row on its own (w 1, no fade), its row, phase, root (SA1),
@@ -194,6 +197,18 @@ struct sa1k_char {
     int32_t tune_repose;
     int32_t said_smooth;
     double out_frame_ph;    /* the phase of the last frame posed again (the tests' JS4) */
+    /* 1.0.0-beta2 (lane b2-1c-lib, plan100b2/1c D-1c-6): a file skin's pair for beta 1c's hooks (sk_view's new members): the live model at each node of the plain
+       walk, the Super tree's walk (validated against the charset's Super object) and the tag of each drawn node, the pair's capture and gold, each aura pass's
+       first draw. Filled for a file skin only (a disc skin's note is beta 1b2's) */
+    uint32_t live_model[SA1K_NODES];
+    uint8_t super_node[SA1K_NODES];
+    sk_lookup slive[SA1K_NODES];
+    uint32_t num_slive;
+    sa1_capture *cap;
+    int32_t super_gold;
+    double glow_m[3][12];
+    uint32_t glow_model[3];
+    int32_t glow_take;
 };
 
 /* ---- small maths --------------------------------------------------------------------------------------------------------------------------------- */
@@ -920,6 +935,83 @@ static sa1k_state *sk_find(const sa1_context *ctx, const char *ident)
 }
 
 /* sa1k_load's file branch (and sa1_skin_preload's): the loaded skin of this id, else a new one in the lowest free slot */
+/* 1.0.0-beta2 (lane b2-1c-lib): a file skin keeping a SUPER_BODY: the charset's Super body (sk_file.super_obj; Sonic's parent list, gsa1_100_skins.md 3.12.3) by
+   node, so a draw of one of its models is its node's, tagged Super (s_lookup) */
+static void s_super_statics(sa1k_state *q, const sa1_charset *cs)
+{
+    const sk_file *f = q->file;
+    const sa1_object *o;
+    uint32_t i;
+    q->num_sstatics = 0;
+    if (f == NULL || f->super_obj < 0 || !f->have_xtree[SK_XT_SUPER_BODY] || (uint32_t)f->super_obj >= cs->objects.count) {
+        return;
+    }
+    o = &SA1_VEC(cs->objects, sa1_object)[f->super_obj];
+    if (o->num_nodes != q->body_nodes || o->num_nodes > SA1K_NODES) {
+        return;
+    }
+    for (i = 0; i < o->num_nodes; i++) {
+        if (o->nodes[i].model >= 0 && (uint32_t)o->nodes[i].model < cs->models.count) {
+            q->sstatics[q->num_sstatics].model = SA1_VEC(cs->models, sa1_model)[o->nodes[i].model].addr & 0x1FFFFFFFu;
+            q->sstatics[q->num_sstatics++].node = (int32_t)i;
+        }
+    }
+}
+
+/* ... and each pair the world's own Super tree (0x0C909D2C, its models swapped or not), walked as RM.1 walks the body, taken only when every object of the walk
+   is the charset's Super object's node of the same index (so a world without the Super forms in its memory gives nothing) */
+#define S_SUPER_TREE 0x0C909D2Cu
+static void s_walk_super(sa1k_char *sc, sa1_capture *c, const sa1_charset *cs)
+{
+    const sk_file *f = sc->q->file;
+    const sa1_object *o;
+    uint32_t stack[SA1K_NODES + 2u], addr = S_SUPER_TREE, sp = 0, node = 0;
+    sc->num_slive = 0;
+    if (f == NULL || f->super_obj < 0 || (uint32_t)f->super_obj >= cs->objects.count) {
+        return;
+    }
+    o = &SA1_VEC(cs->objects, sa1_object)[f->super_obj];
+    while (node < SA1K_NODES) {
+        const uint8_t *r;
+        uint32_t model, child, sib;
+        if (addr == 0u) {
+            if (sp == 0u) {
+                break;
+            }
+            addr = stack[--sp];
+            continue;
+        }
+        if (node >= o->num_nodes || (o->nodes[node].addr & 0x1FFFFFFFu) != (addr & 0x1FFFFFFFu)) {
+            sc->num_slive = 0;
+            return;         /* not the Super tree: nothing of it this pair */
+        }
+        r = sa1_capture_read(c, addr, 52u);
+        if (r == NULL) {
+            sc->num_slive = 0;
+            return;
+        }
+        model = sa1_rd32(r + 4) & 0x1FFFFFFFu;
+        if (model != 0u && sc->num_slive < SA1K_NODES) {
+            sc->slive[sc->num_slive].model = model;
+            sc->slive[sc->num_slive++].node = (int32_t)node;
+        }
+        child = sa1_rd32(r + 0x2C);
+        sib = sa1_rd32(r + 0x30);
+        node++;
+        if (child != 0u) {
+            if (sib != 0u && sp < SA1K_NODES) {
+                stack[sp++] = sib;
+            }
+            addr = child;
+        } else {
+            addr = sib;
+        }
+    }
+    if (node != o->num_nodes) {
+        sc->num_slive = 0;
+    }
+}
+
 static sa1_status sk_load_file(sa1_context *ctx, const sa1_skin_desc *d, sa1k_state **out, sa1_skin_report *rep)
 {
     sa1k_state *q, *e, *last = NULL, *tb;
@@ -989,6 +1081,9 @@ static sa1_status sk_load_file(sa1_context *ctx, const sa1_skin_desc *d, sa1k_st
     if (st == SA1_OK && d->struct_size >= offsetof(sa1_skin_desc, trail_rgb) + sizeof d->trail_rgb) {
         st = sk_trail_build(ctx, q, d);
     }
+    if (st == SA1_OK) {
+        s_super_statics(q, &ctx->chars[SA1_CHAR_SONIC]);           /* 1.0.0-beta2: the Super body's models, for a skin with a SUPER_BODY */
+    }
     if (st != SA1_OK) {
         sk_state_free(ctx, q);
         return st;
@@ -1030,6 +1125,16 @@ static void sk_view_of(const sa1k_char *sc, sk_view *v)
         v->up[2] = ub[9];
         v->have_up = 1;
     }
+    /* 1.0.0-beta2 (lane b2-1c-lib, D-1c-6): beta 1c's members (glow_how 0, glow_rgb NULL: beta 1b2's colours) */
+    v->cap = sc->cap;
+    v->live_model = sc->live_model;
+    v->super_node = sc->super_node;
+    v->super_torso = sc->have[10] && sc->super_node[10];
+    v->super_ball = sc->fc != NULL && sc->fc->super_ball_have;
+    v->super_gold = sc->super_gold;
+    v->player = 0u;
+    v->glow_m = (const double (*)[12])sc->glow_m;
+    v->glow_model = sc->glow_model;
 }
 
 sa1_status sa1k_load(sa1_context *ctx, const sa1_skin_desc *d, sa1k_state **out)
@@ -1235,12 +1340,20 @@ uint32_t sa1k_char_archive(const sa1k_char *sc)
 
 int sa1k_trail_on(const sa1k_char *sc)
 {
-    return sc != NULL && sc->q->trail && (sc->anim & SA1_SKIN_ANIM_TRAIL) != 0u;
+    /* 1.0.0-beta2 (D-1c-4): no SA1_DRAW_SKIN_TRAIL while a file skin is Super (from its last captured pair: the switch needs a jump, a charge a stand, so the
+       one pair's lag never meets a charge); its trail_color is its normal form's */
+    return sc != NULL && sc->q->trail && (sc->anim & SA1_SKIN_ANIM_TRAIL) != 0u && !(sc->fc != NULL && sc->fc->super_last);
 }
 
 const sa1k_state *sa1k_char_state(const sa1k_char *sc)
 {
     return sc != NULL ? sc->q : NULL;
+}
+
+/* 1.0.0-beta2 (lane b2-1c-lib, sa1_skin.h) */
+const struct sk_file *sa1k_state_file(const sa1k_state *q)
+{
+    return q != NULL ? q->file : NULL;
 }
 
 sa1_status sa1_character_skin_archive(sa1_context *ctx, sa1_character_id id, uint32_t *archive)
@@ -1333,6 +1446,22 @@ void sa1k_note_begin(sa1k_char *sc, sa1_capture *c, const sa1_charset *cs)
     sc->glow_n = 0;
     if (sc->fc != NULL) {
         sk_file_note_begin(sc->fc);     /* round 1.0.0-beta1b */
+        /* 1.0.0-beta2 (b2-1c-lib): beta 1c's pair */
+        memset(sc->live_model, 0, sizeof sc->live_model);
+        memset(sc->super_node, 0, sizeof sc->super_node);
+        memset(sc->glow_model, 0, sizeof sc->glow_model);
+        sc->num_slive = 0;
+        sc->glow_take = 0;
+        sc->cap = c;
+        {
+            sa1_capture_stats cst;
+            memset(&cst, 0, sizeof cst);
+            sa1_capture_get_stats(c, &cst);
+            sc->super_gold = cst.super_gold != 0u;
+        }
+        if (sc->q->num_sstatics != 0u) {
+            s_walk_super(sc, c, cs);
+        }
     }
     if (cs->main_object >= 0 && (uint32_t)cs->main_object < cs->objects.count) {
         plain = &SA1_VEC(cs->objects, sa1_object)[cs->main_object];
@@ -1356,6 +1485,9 @@ void sa1k_note_begin(sa1k_char *sc, sa1_capture *c, const sa1_charset *cs)
         if (model != 0u) {
             sc->live[sc->num_live].model = model;
             sc->live[sc->num_live++].node = (int32_t)node;
+            if (sc->fc != NULL) {
+                sc->live_model[node] = model;   /* 1.0.0-beta2: R-U1's question (the worn ring's and shoes' models at their indices) */
+            }
         }
         /* RM.2: where the live object rests otherwise than the plain body (the worn feet: flags 05, angle Z -16384), the rotation between the two, for a row with no key on that node */
         if (plain != NULL && node < plain->num_nodes) {
@@ -1392,9 +1524,11 @@ void sa1k_note_begin(sa1k_char *sc, sa1_capture *c, const sa1_charset *cs)
     }
 }
 
-static int32_t s_lookup(const sa1k_char *sc, uint32_t model)
+/* 1.0.0-beta2: *super 1 when the model is one of the world's Super tree (its walk this pair, or the charset's Super body: a file skin with a SUPER_BODY only) */
+static int32_t s_lookup(const sa1k_char *sc, uint32_t model, int *super)
 {
     uint32_t i, m = model & 0x1FFFFFFFu;
+    *super = 0;
     for (i = 0; i < sc->num_live; i++) {
         if (sc->live[i].model == m) {
             return sc->live[i].node;
@@ -1403,6 +1537,18 @@ static int32_t s_lookup(const sa1k_char *sc, uint32_t model)
     for (i = 0; i < sc->q->num_statics; i++) {
         if (sc->q->statics[i].model == m) {
             return sc->q->statics[i].node;
+        }
+    }
+    for (i = 0; i < sc->num_slive; i++) {
+        if (sc->slive[i].model == m) {
+            *super = 1;
+            return sc->slive[i].node;
+        }
+    }
+    for (i = 0; i < sc->q->num_sstatics; i++) {
+        if (sc->q->sstatics[i].model == m) {
+            *super = 1;
+            return sc->q->sstatics[i].node;
         }
     }
     return -1;
@@ -1416,6 +1562,7 @@ void sa1k_note_glow(sa1k_char *sc, const sa1_draw_state *ds)
     }
     if (sc->glow_n < 3) {
         memcpy(sc->glow_cmat[sc->glow_n++], ds->cmat, sizeof ds->cmat);
+        sc->glow_take = 1;      /* 1.0.0-beta2: the pass's first draw's matrix, at its sa1k_note_draw (a file skin's) */
     }
 }
 
@@ -1434,18 +1581,30 @@ int sa1k_note_ball(const sa1k_char *sc, uint32_t model)
 void sa1k_note_draw(sa1k_char *sc, uint32_t model, const double m[12], const sa1_draw_state *ds)
 {
     int32_t node;
+    int super = 0;
+    if (sc->fc != NULL && sc->glow_take) {
+        /* 1.0.0-beta2 (b2-1c-lib): an aura pass's first draw (sa1k_note_glow just counted the pass), for D16's E_p */
+        if (sc->glow_n > 0 && sc->glow_n <= 3) {
+            memcpy(sc->glow_m[sc->glow_n - 1], m, sizeof sc->glow_m[0]);
+            sc->glow_model[sc->glow_n - 1] = model & 0x1FFFFFFFu;
+        }
+        sc->glow_take = 0;
+    }
     if (sc->fc != NULL && sk_file_note_draw(sc->q->file, sc->fc, model, sc->q->ball_model, m, ds)) {
         return;             /* round 1.0.0-beta1b: the world's ball, for a file skin's BALL */
     }
     if (ds->material < 0 && ds->cmat[0] < 0.0f) {
         return;             /* a fading copy: no pose of his */
     }
-    node = s_lookup(sc, model);
+    node = s_lookup(sc, model, &super);
     if (node < 0 || (uint32_t)node >= SA1K_NODES) {
         return;
     }
     memcpy(sc->mtx[node], m, 12u * sizeof(double));
     sc->have[node] = 1;
+    if (sc->fc != NULL) {
+        sc->super_node[node] = (uint8_t)super;     /* 1.0.0-beta2 */
+    }
     if (!sc->have_ds || node == sc->q->parts[0].mesh) {
         sc->ds = *ds;
         sc->have_ds = 1;
@@ -1492,6 +1651,11 @@ void sa1k_note_pose(sa1k_char *sc, const sa1_charset *cs, int32_t object, const 
     sc->have_ds = 0;
     if (sc->fc != NULL) {
         sk_file_note_pose(sc->q->file, sc->fc, cs, object, node_mtx, t);    /* round 1.0.0-beta1b: the ball, a curled pair */
+        /* 1.0.0-beta2 (b2-1c-lib): the CPU pose of the base's Super body (sa1_character.c hands general_drawn's object) tags its nodes Super */
+        memset(sc->super_node, 0, sizeof sc->super_node);
+        if (object >= 0 && object == sc->q->file->super_obj && sc->q->num_sstatics != 0u) {
+            memset(sc->super_node, 1, sizeof sc->super_node);
+        }
     }
     if (object < 0 || (uint32_t)object >= cs->objects.count) {
         return;

@@ -531,7 +531,13 @@ static void test_p6(const kind_row *K)
     em.struct_size = sizeof em;
     em.count = 1u;
     st = sa1_character_emote(g_ctx, id, &em);
-    snprintf(want, sizeof want, "%s has no emote list", K->who);
+    /* libsa1 0.7's step E (src/sa1_emote.h SA1EM_EGGTIK_BUILT; emotes_ev.md 16.2.3): an archive that lists their emotes refuses
+       this one by the game's rules only (two pairs after the creation the character is not on the ground yet), else as before */
+    if (sa1_emote_count(g_ctx, K->kind, SA1_EMOTE_FORM_NORMAL) > 0u) {
+        snprintf(want, sizeof want, "in the air");
+    } else {
+        snprintf(want, sizeof want, "%s has no emote list", K->who);
+    }
     CHECK(st == SA1_ERR_UNSUPPORTED && strstr(sa1_last_error(g_ctx), want) != NULL, "P6 emote: %s: %s", sa1_status_string(st), sa1_last_error(g_ctx));
     st = sa1_character_face(g_ctx, id, "A", 0u);
     CHECK(st == SA1_ERR_UNSUPPORTED && strstr(sa1_last_error(g_ctx), K->kind == SA1_CHAR_TIKAL ? "Tikal has no face in libsa1 yet (her ladder was never measured)" : "this character has no event face") != NULL,

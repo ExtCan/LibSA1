@@ -17,7 +17,9 @@
  *
  * Per copy (task 3): CreateElementalTask(im, level, exec) of the catalogue (sa1set_type_of), twp pos = the slot, ang = 0
  * (SA1_PREVIEW_ROT_NONE / OUTER) or the record's BAMS angles in the order Z, X, Y (O_GRING: sa1w_set_angles, in the world's
- * FP mode as the SET layer converts a record), scl = params; tp->ocp = its condition B_8C79A3E0[slot + 1] (scCount 1,
+ * FP mode as the SET layer converts a record), scl = params (1.0.0-beta2: a SA1_SCL_POINT target, which a description cannot
+ * place, 100 units along the game's +x from the slot; O FeBJG's raw z, "ground move", 0: a showcase has no ground to follow,
+ * sa1_preview.c k_tinfo's note); tp->ocp = its condition B_8C79A3E0[slot + 1] (scCount 1,
  * scUserFlag, ssCondition, pTask, pObjEditEntry = its SET entry, unionStatus 0: 8C0919CC then never ranges it out).
  *
  * The view per exec (task 4): one executor override per type exec (sa1g_world_xhook: the replay walker sa1g_run_tasks, the
@@ -182,6 +184,12 @@ static void wp_exec(sa1g_world *w, uint32_t tp, void *user)
 {
     wp_world *ww = (wp_world *)user;
     uint32_t ocp = wp_rd32(w, tp + 0x1Cu), exec = wp_rd32(w, tp + 0x10u);
+    if (!(ocp >= wp_cond(0) && ocp < wp_cond(SA1PV_SLOTS))) {
+        /* 1.0.0-beta2: an elemental task a copy made with its parent pointer and no condition (a rocket's flying part:
+           ctp->ptp = the launcher, staged code_8C063100.c:479, :523) draws under its parent's view */
+        uint32_t ptp = wp_rd32(w, tp + 0x08u);
+        ocp = wp_arena(ptp) ? wp_rd32(w, ptp + 0x1Cu) : 0u;
+    }
     if (ocp >= wp_cond(0) && ocp < wp_cond(SA1PV_SLOTS) && ((ocp - wp_cond(0)) & 0xFu) == 0) {
         wp_view(ww, (ocp - wp_cond(0)) >> 4);
     }
@@ -290,6 +298,17 @@ sa1_status sa1wp_create(sa1_context *ctx, int32_t kind, struct sa1g_world **out)
             st = SA1_ERR_LIMIT;
         }
     }
+    /* 1.0.0-beta2 (SA1_API_SET_CATALOGUE): every exec of the catalogue's other types with a picture (sa1pv_type_ok: the
+       list exec and what it turns into, sa1set_type.execs), under its copy's view as the four above */
+    for (k = 5u; st == SA1_OK && k <= SA1SET_NTYPES; k++) {
+        const sa1set_type *ty = sa1set_type_of(k);
+        uint32_t e;
+        for (e = 0; sa1pv_type_ok(k) && e < SA1SET_MAX_EXECS && ty->execs[e] != 0 && st == SA1_OK; e++) {
+            if (sa1wp_native(ty->execs[e]) && sa1g_world_xhook(&ww->w, ty->execs[e], wp_exec, ww) != 0) {
+                st = SA1_ERR_LIMIT;
+            }
+        }
+    }
     /* round 0.9.5: the BOARD preview's exec (sa1_world_board.c, LIBSA1_BOARD) under its copy's view too */
     if (st == SA1_OK && sa1g_world_xhook(&ww->w, SA1WB_PREVIEW_CODE, wp_exec, ww) != 0) {
         st = SA1_ERR_LIMIT;
@@ -349,7 +368,7 @@ static void wp_add_cb(sa1g_world *w, void *user)
     const sa1set_type *t = sa1set_type_of(c->type);
     wp_state *S = wp_state_of(j->ww);
     uint32_t tp, twp, cond = wp_cond(c->slot), k, zero = 1;
-    float pos[3];
+    float pos[3], prm[3];
     int32_t ang[3] = { 0, 0, 0 };
     uint8_t *se;
     j->tp = 0;
@@ -394,7 +413,22 @@ static void wp_add_cb(sa1g_world *w, void *user)
     if (!zero && c->type == SA1_OBJTYPE_O_GRING) {
         sa1w_set_angles(&j->ww->ctx->coords, c->rotation, SA1_SET_ROT_ZXY, ang);   /* the world's FP mode, as a record */
     }
+    for (k = 0; k < 3; k++) {
+        if (t->raw_axes & (1u << k)) {
+            ang[k] = (int32_t)c->raw_ang[k];        /* 1.0.0-beta2: a raw axis is its word (0 without its flag), as a record */
+        }
+    }
+    if (c->type == SA1_OBJTYPE_O_FEBJG) {
+        ang[2] = 0;     /* 1.0.0-beta2: no "ground move" without ground (8C05C9CA would roll it away: sa1_preview.c k_tinfo) */
+    }
     sa1pv_slot_pos(c->slot, pos);
+    memcpy(prm, c->params, sizeof prm);
+    if (t->scl_kind == SA1_SCL_POINT) {
+        /* 1.0.0-beta2: a rocket's target (an absolute point; Rocket H / HS turn to it, 8C0635FC): 100 along +x, so yaw 0, level */
+        prm[0] = pos[0] + 100.0f;
+        prm[1] = pos[1];
+        prm[2] = pos[2];
+    }
     tp = sa1g_create_task(t->im, t->level, t->exec);
     if (!wp_arena(tp)) {
         return;
@@ -404,7 +438,7 @@ static void wp_add_cb(sa1g_world *w, void *user)
         for (k = 0; k < 3; k++) {
             wp_wr32(w, twp + 0x14u + 4u * k, (uint32_t)ang[k]);
             wp_wrf(w, twp + 0x20u + 4u * k, pos[k]);
-            wp_wrf(w, twp + 0x2Cu + 4u * k, c->params[k]);
+            wp_wrf(w, twp + 0x2Cu + 4u * k, prm[k]);
         }
     }
     se = S->sets[c->slot];
@@ -414,7 +448,7 @@ static void wp_add_cb(sa1g_world *w, void *user)
     wp_put16(se + 4, (uint32_t)ang[1]);
     wp_put16(se + 6, (uint32_t)ang[2]);
     memcpy(se + 8, pos, 12);
-    memcpy(se + 20, c->params, 12);
+    memcpy(se + 20, prm, 12);
     wp_wr32(w, cond + 0u, 1u | ((c->bits & 0xFFu) << 8) | ((c->cond & 0xFFFFu) << 16));  /* scCount, scUserFlag, ss */
     wp_wr32(w, cond + 4u, tp);                                                           /* pTask */
     wp_wr32(w, cond + 8u, wp_guest(S, se));                                              /* pObjEditEntry */
@@ -643,10 +677,18 @@ void sa1wp_test_counts(const struct sa1g_world *w, sa1pv_test_info *out)
     for (lvl = 0; lvl < 8u; lvl++) {
         tp = wp_rd32(w, SA1G_ADDR_TASK_LISTS + 4u * lvl);
         for (guard = 0; wp_arena(tp) && guard < 0x2000u; guard++) {
-            uint32_t ex = wp_rd32(w, tp + 0x10u);
+            uint32_t ex = wp_rd32(w, tp + 0x10u), t;
             for (k = 0; k < 4; k++) {
                 if (wp_same(ex, execs[k])) {
                     out->live_tasks++;
+                }
+            }
+            for (t = 5u; t <= SA1SET_NTYPES; t++) {     /* 1.0.0-beta2: the other types with a picture */
+                const sa1set_type *ty = sa1set_type_of(t);
+                for (k = 0; sa1pv_type_ok(t) && k < SA1SET_MAX_EXECS && ty->execs[k] != 0; k++) {
+                    if (wp_same(ex, ty->execs[k])) {
+                        out->live_tasks++;
+                    }
                 }
             }
             tp = wp_rd32(w, tp);

@@ -36,11 +36,55 @@ typedef struct sa1em_list {
 /* round 0.9.9a: sa1em_entry.flags of an extra that loops by default (the rows have their play mode from the character set): the middle of a begin / loop / end triple */
 #define SA1EM_F_LOOP 0x40u
 
-/* the list of a character kind and form (kind 8: any form), NULL: none (Eggman, Tikal, a form a kind does not have) */
+/* the list of a character kind and form (kind 8: any form), NULL: none (a form a kind does not have; Eggman and Tikal while
+   step E's gate below is closed) */
 const sa1em_list *sa1em_list_of(int32_t kind, uint32_t form);
+
+/* round 1.0.0-beta2, step E (sadc docs/research/emotes_ev.md 16.2.3-16.2.4; b2-gen's note ho-b2-gen-emote): the generated
+   catalogues (src/sa1_emote_names.c, src/sa1_emote_events.c) hold Dr. Eggman's (kind 1) and Tikal's (kind 4) rows, extras and
+   cutscene animations; sa1em_list_of and sa1ev_list_of give them only once this macro is defined - the -O0 build at once,
+   the optimised archives once it is 1. Set it to 1 together with the gate of src/sa1_emote.c's refusals, once L7 passes
+   (until then their lists stay empty and their wheels never show, 16.2.4). sa1em_list_all / sa1ev_list_all (the
+   generated files) ignore it. libsa1 0.7 (lane b2-p1): 1, set once test L7 passed on the -O0 archive (tests/motion_test.c
+   L7 / E4, E2, E3, L4 for kinds 1 and 4, MEASURED 2026-11-22: sadc build/research/b2/b2-p1/motion_dbg1.txt) */
+#define SA1EM_EGGTIK_BUILT 1
 
 /* the entry of a list by (source, index), its list position in *pos; NULL: not offered */
 const sa1em_entry *sa1em_find(const sa1em_list *l, uint32_t source, uint32_t index, uint32_t *pos);
+
+/* libsa1 0.7 (lane b2-p1, step E): the gate of Eggman's and Tikal's emotes in src/sa1_emote.c (sa1_character_emote, _emote_ex,
+   _emote_stop) follows SA1EM_EGGTIK_BUILT too: open in the -O0 build, in the optimised archives once 1. em_gated's twice-a-pair
+   pace for kinds 1 and 4 (src/world/sa1_world_emote.c) is in every build: while the gate is closed their calls are refused and
+   their lists are empty, so it is never used then */
+#if defined(__OPTIMIZE__) && !SA1EM_EGGTIK_BUILT
+#define SA1EM_EGGTIK_OPEN 0
+#else
+#define SA1EM_EGGTIK_OPEN 1
+#endif
+
+/* ---- libsa1 0.7 (SA1_API_EMOTE_EX, "the longer queue"; lane b2-p1): the request both calls latch -------------------------
+ * sa1_character_emote's 8 items and sa1_character_emote_ex's 32 steps become one internal request (the world side never
+ * sees the public structs). A step's link: the bridge into it in pairs, -1 = the request's link. */
+#define SA1EM_MAX_STEPS   32u
+#define SA1EM_SRC_MOTION  3u            /* SA1_EMOTE_MOTION (gsa1_100_master.md D4) */
+#define SA1EM_APPEND      0x40u         /* SA1_EMOTE_APPEND */
+typedef struct sa1em_step {
+    uint32_t source, index;
+    int32_t  play;
+    float    speed;
+    int32_t  link;
+} sa1em_step;
+typedef struct sa1em_req {
+    uint32_t   count;
+    sa1em_step s[SA1EM_MAX_STEPS];
+    int32_t    link;
+    uint32_t   flags;
+    float      motion_fps;              /* MOTION steps: the file's frames a second at speed 1 (60 or 30) */
+} sa1em_req;
+/* the numbers of a MOTION step the plan checks against the body (from src/sa1_motion.h's motion) */
+typedef struct sa1em_mstep {
+    uint32_t parts, frames;
+} sa1em_mstep;
 
 /* ---- the world side (src/world/sa1_world_emote.c; not in SA1_NO_WORLD builds) --------------------------------------- */
 #define SA1EM_WHY_MAX 96u
@@ -116,5 +160,29 @@ sa1_status sa1em_world_latch_ev(sa1_context *ctx, struct sa1g_world *w, const sa
  * 1 -> 0, between two entries from one lift to the other); 0 without an emote or an entry with a lift. The option is
  * applied by the caller (src/sa1_emote_ev.c sa1ev_lift_of) */
 float sa1em_world_lift(const struct sa1g_world *w);
+
+/* ---- libsa1 0.7 (SA1_API_EMOTE_EX, "the longer queue"; lane b2-p1) ----------------------------------------------------------
+ * The gameplay check of sa1em_world_check for an internal request; mst[i]: a MOTION step's parts and frames (NULL: none);
+ * append: the request goes behind the running emote (no start rules: only the plan) */
+sa1_status sa1em_world_check_req(const struct sa1g_world *w, const sa1em_req *r, const sa1em_mstep *mst, int append, char *why,
+                                 size_t n);
+/* 1 while the world's emote plays or holds (or a start is latched): SA1_EMOTE_APPEND has something to go behind */
+int sa1em_world_playing(const struct sa1g_world *w);
+/* the latch of an internal request whose EVENT and MOTION steps are copied into the world's animation block
+ * (src/world/sa1_world_motion.c): mots[i] a MOTION step's motion, evs[i] an EVENT step's block, NULL for the others. The copies
+ * no emote needs are dropped first (the running emote's and this request's stay). append: behind the running emote (with a
+ * start still latched: behind it). SA1_ERR_LIMIT: the copies do not fit ("the emote is too long") or the steps of a latched
+ * request and an append are more than SA1EM_MAX_STEPS; SA1_ERR_OUT_OF_MEMORY: no room for the state or the block */
+struct sa1mo_motion;
+sa1_status sa1em_world_latch_ex(sa1_context *ctx, struct sa1g_world *w, const sa1em_req *r, int early, int append,
+                                const struct sa1mo_motion *const *mots, const sa1em_motion_block *const *evs);
+/* tests and diagnostics of the longer queue */
+typedef struct sa1em_world_ex_info {
+    uint32_t steps;                 /* entries of the running plan */
+    uint32_t appends, appends_refused;
+    uint32_t motion_entries;        /* MOTION entries queued */
+    uint32_t idle_empties;          /* the animation block emptied at a pair start: no emote held a copy */
+} sa1em_world_ex_info;
+void sa1em_world_ex_info_get(const struct sa1g_world *w, sa1em_world_ex_info *out);
 
 #endif /* SA1_EMOTE_H */

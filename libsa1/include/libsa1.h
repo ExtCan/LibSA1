@@ -127,6 +127,15 @@
  *   0.6.3 1.0.0 beta 1b2: a skin's feet and body smooth at any frame rate (no per-frame push; a smoothed plant), welds from the
  *                    game's own weld list and near meets at the joints the game welds, the model reader accepting the valid
  *                    layouts of more Mod Loader packs; render step only.
+ *   0.7.0 1.0.0 beta 2 (SA1_VERSION_MINOR 7: SA1_API_SKIN_SUPER 1, SA1_API_SET_CATALOGUE 1, SA1_API_SET_HOST 1, SA1_API_MOTION 1,
+ *                    SA1_API_EMOTE_EX 1, SA1_API_EMOTE_LINES 1, SA1_API_POSE_EDIT 1; gsa1_100_b2.md): a file skin's own Super Sonic
+ *                    body and ball, its upgrade pieces, aura file and quills, sa1_skin_file_desc.super_glow_rgb; the SET catalogue
+ *                    1.0 (28 object types, now with springs, panels, invisible volumes, checkpoints, switches, hazards and rockets)
+ *                    and the host's checkpoint and switch state (sa1_set_checkpoint_get / _put, sa1_set_switch_get / _put); SA Tools
+ *                    animation files (sa1_motion_load and its family); queued emote steps (sa1_character_emote_ex); the cutscenes'
+ *                    lines (sa1_emote_lines_load, sa1_emote_line, sa1_emote_line_of); Eggman's and Tikal's emotes; the pose edit
+ *                    layer (sa1_character_pose_begin and its family). Changed: sa1_emote_info.label is now always "" (C5: no SA
+ *                    Tools label ships; the field is kept).
  */
 #ifndef LIBSA1_H
 #define LIBSA1_H
@@ -143,8 +152,8 @@ extern "C" {
 /* ------------------------------------------------------------------------- */
 
 #define SA1_VERSION_MAJOR 0
-#define SA1_VERSION_MINOR 6
-#define SA1_VERSION_PATCH 3
+#define SA1_VERSION_MINOR 7
+#define SA1_VERSION_PATCH 0
 /* API version passed in sa1_host.api_version.  The library accepts a host whose
  * major version matches and whose minor version is <= the library's. */
 #define SA1_API_VERSION ((SA1_VERSION_MAJOR << 16) | SA1_VERSION_MINOR)
@@ -224,7 +233,7 @@ typedef struct sa1_host {
 typedef struct sa1_context sa1_context;
 
 SA1_API uint32_t    sa1_version(void);            /* (major << 16) | (minor << 8) | patch */
-SA1_API const char *sa1_version_string(void);     /* "0.6.3" */
+SA1_API const char *sa1_version_string(void);     /* "0.7.0" */
 SA1_API const char *sa1_status_string(sa1_status status);
 
 /* Fills `host` with defaults (struct_size, api_version, log level INFO, no callbacks). */
@@ -2581,6 +2590,18 @@ typedef struct sa1_object_info {
     uint32_t    available;          /* 1: the type's code is in this build */
     uint32_t    states;             /* the SA1_SET_STATE_* bits the type uses */
     uint32_t    budget;             /* SA1_SET_BUDGET_* */
+    /* SA1_API_SET_CATALOGUE (1.0.0-beta2): read when struct_size covers them (see that section) */
+    uint32_t    raw_axes;           /* the SA1_SET_REC_RAW_* axes the type reads as raw words (never from the rotation) */
+    uint16_t    raw_max[3];         /* the largest word the library takes on each raw axis (0: not a raw axis) */
+    uint16_t    scl_kind;           /* SA1_SCL_*: how params reach the SET entry's scl */
+    uint32_t    mirror;             /* 1: the type also runs in follower worlds; 0: only in the character's own world */
+    uint32_t    range_kind;         /* SA1_SET_RANGE_*: whether sa1_set_config.range reaches the type's list entry */
+    uint32_t    param_int;          /* bit i: params[i] must be an integer (the library's own bound, below) */
+    float       param_min[3];       /* the library's bounds of params: what can fault or hang (others +-1000000); a */
+    float       param_max[3];       /*   value outside them is SA1_ERR_INVALID_ARGUMENT, never clamped */
+    uint32_t    heap;               /* bytes of the game heap one live record takes (O IRONB: at arm 0, plus heap_arm) */
+    uint32_t    heap_arm;           /* O IRONB: bytes per unit of its arm (params[0], clamped as the game does); else 0 */
+    uint32_t    land;               /* entries of the game's moving-land pool one live record takes */
 } sa1_object_info;
 SA1_API uint32_t   sa1_object_count(const sa1_context *ctx);
 /* SA1_ERR_NOT_FOUND for an unknown type */
@@ -2589,12 +2610,15 @@ SA1_API sa1_status sa1_object_info_get(const sa1_context *ctx, uint32_t type, sa
 typedef struct sa1_set_record {
     uint32_t struct_size;
     uint32_t type;                  /* SA1_OBJTYPE_* */
-    uint32_t flags;                 /* 0 (reserved) */
+    uint32_t flags;                 /* SA1_SET_REC_RAW_* (SA1_API_SET_CATALOGUE; 0 stays valid for every type) */
     float    position[3];           /* host space */
     float    rotation[9];           /* host rotation matrix (row-major; all zero: none) */
     float    params[3];             /* the SET entry's scl as the game reads it (see above) */
     uint32_t kinds;                 /* 1u << SA1_CHAR_* per kind; 0 = all */
     uint64_t user;                  /* the host's tag, returned in events */
+    /* 100-A (SA1_API_SET_CATALOGUE): read when struct_size covers them */
+    uint16_t raw_ang[3];            /* the rotation words as the game reads them, with the flags SA1_SET_REC_RAW_* */
+    uint16_t reserved;              /* 0 */
 } sa1_set_record;
 
 /* sa1_set_add: *out_id = the record's id (never 0). SA1_ERR_INVALID_ARGUMENT (a bad record), SA1_ERR_UNSUPPORTED (a type
@@ -2648,6 +2672,9 @@ typedef struct sa1_set_config {
                                        the game's (the world's virtual eye); only their drawing changes (their displays'
                                        visible paths only draw); every other caller - the characters' own displays, whose
                                        visible paths run logic for Tails and Knuckles - keeps the game's screen */
+    /* SA1_API_SET_CATALOGUE (1.0.0-beta2): read when struct_size covers it */
+    uint32_t other_window;          /* the third budget, SA1_SET_BUDGET_OTHER units per world, 1..SA1_SET_OTHER_WINDOW_MAX
+                                       (default 64); 0 = leave it as it is */
 } sa1_set_config;
 #define SA1_API_SET_RANGE 1
 #define SA1_SET_RANGE_MIN    400.0f     /* the game's default range (attribute 0) */
@@ -2757,6 +2784,11 @@ typedef struct sa1_preview_desc {
                                        (0, 0, 0) only - the ground-following -1: SA1_ERR_UNSUPPORTED, review R.20) */
     uint32_t state;                 /* SA1_SET_STATE_PRESENT, | SA1_SET_STATE_BROKEN (ITEMBOX) */
     uint32_t user_bits;             /* O_GRING: the rings taken (as sa1_set_state) */
+    /* SA1_API_SET_CATALOGUE (1.0.0-beta2): read when struct_size covers them; the same meaning as in sa1_set_record, so a
+       copy's spikes and an iron ball's spin are the world's. A rocket's target (SA1_SCL_POINT) may be 0 in a description */
+    uint32_t flags;                 /* SA1_SET_REC_RAW_* */
+    uint16_t raw_ang[3];            /* as sa1_set_record.raw_ang */
+    uint16_t reserved;              /* 0 */
 } sa1_preview_desc;
 
 /* a copy; *out_id never 0. The same description twice gives two copies (the host shares them). SA1_ERR_INVALID_ARGUMENT (a
@@ -2959,7 +2991,7 @@ typedef struct sa1_emote {
                                        object), a stop (STOP_BLEND goes back from the held frame) or another
                                        emote end it. No effect when the last entry loops (it loops until a cancel or stop) */
 #define SA1_API_EMOTE_HOLD 1
-/* Errors: SA1_ERR_NOT_FOUND (no character), SA1_ERR_UNSUPPORTED (a puppet, Eggman, Tikal; or not standing without
+/* Errors: SA1_ERR_NOT_FOUND (no character), SA1_ERR_UNSUPPORTED (a puppet, Eggman, Tikal before step E; or not standing without
  * SA1_EMOTE_IN_AIR: nothing queued; sa1_last_error says why in plain words: "in the air", "hurt", "carrying something",
  * "on the board", "moving", "busy"; review R.16), SA1_ERR_INVALID_ARGUMENT (an entry not offered for this kind and form),
  * SA1_ERR_LIMIT ("the game's memory is full": the game heap cannot take the queue entries; review R.7). Round 0.9.5
@@ -3010,7 +3042,7 @@ typedef struct sa1_emote_info {
     uint32_t    source;          /* SA1_EMOTE_ROW / SA1_EMOTE_EXTRA */
     uint32_t    index;           /* the row, or the extra index */
     const char *internal_name;   /* "s_kimepose0": the developers' motion file name (SA Tools labels' file names) */
-    const char *label;           /* "S_MOT_Sonic_Level_Clear_Pose" (SA Tools; a seed for custom names later) */
+    const char *label;           /* "" (1.0.0-beta2: no SA Tools label ships, carry item C5; the field is kept) */
     uint32_t    emote_class;     /* SA1_EMOTE_CLASS_* */
     uint32_t    flags;           /* SA1_EMOTE_F_* */
     uint32_t    frames;          /* NJS_MOTION.nbFrame (from the disc) */
@@ -3032,7 +3064,8 @@ SA1_API sa1_status sa1_emote_get(const sa1_context *ctx, int32_t kind, uint32_t 
 /* ---- cutscene animations (SA1_API_EMOTE_EVENT, round 100-EV, G-SA1 1.0.0-beta1; sadc docs/research/emotes_ev.md) ---------
  * The characters' animations of the 207 cutscene overlays EVxxxx.PRS, offered in the emote catalogue after the rows and the
  * extras of the six normal-form lists (kinds 0, 2, 3, 5, 6, 7: Sonic 80, Tails 65, Knuckles 35, Amy 88, E-102 31, Big 35;
- * none for kind 8, the General form, Eggman, Tikal). Every one moves the character's gameplay body (the same tree): played
+ * none for kind 8 and the General form; Eggman 20 and Tikal 36 by step E, "the longer queue"). Every one moves the character's
+ * gameplay body (the same tree): played
  * like an extra, EV_SetMotion's body 8C04B528 with the main body (Tails' flight body for four of his) and the motion copied
  * into the world (segment 0x18: two slabs of 320 KB, made at the world's first one; a world that never plays one never
  * makes them, the reference worlds included). Names "ev0003_2" (cutscene EV0003, the character's 2nd animation in it, by
@@ -3045,7 +3078,7 @@ SA1_API sa1_status sa1_emote_get(const sa1_context *ctx, int32_t kind, uint32_t 
  * SA1_ERR_INVALID_ARGUMENT for an index the kind and form do not offer. */
 #define SA1_API_EMOTE_EVENT 1
 #define SA1_EMOTE_EVENT          2u     /* sa1_emote_item.source / sa1_emote_info.source; index = its place among the kind's EVENT entries */
-/* 3u reserved: SA1_EMOTE_MOTION (photo mode's loaded motions, sadc docs/research/gsa1_100_photo.md 8.1; gsa1_100_master.md D4) */
+/* 3u: SA1_EMOTE_MOTION (a loaded motion: the section "the longer queue", SA1_API_EMOTE_EX; gsa1_100_master.md D4) */
 #define SA1_EMOTE_CLASS_EVENT   15u     /* "cutscene" */
 #define SA1_EMOTE_F_EVENT       0x100u  /* needs sa1_emote_event_load before it plays */
 #define SA1_EMOTE_F_ROOT_MOVES  0x200u  /* the root travels or rises more than 2 units: the body leaves the spot and comes back */
@@ -3464,7 +3497,8 @@ SA1_API sa1_status sa1_frontend_view(const sa1_frontend *fe, float eye[3], float
  * countdown task still asks for the restart 240 steps later: SA1_EVENT_RESTART id 2), Eggman has
  * no action and no jump pose, Tikal one run motion. tests/playable_test.c pins this. Their debug button is SA1_BUTTON_X, no flag: free movement until A; B there
  * queues SA1_EVENT_RESPAWN (8C04F8FA's standing stub; on the Dreamcast an address error). SA1_CREATE_START_TABLE gives (0, 0, 0): the game has no table for them.
- * SA1_ERR_UNSUPPORTED, with the reason in sa1_last_error: emotes, faces, the look, boards, sa1_follower_create with these kinds. A follower can follow them. */
+ * SA1_ERR_UNSUPPORTED, with the reason in sa1_last_error: faces, the look, boards, sa1_follower_create with these kinds (emotes: step E,
+ * "the longer queue"). A follower can follow them. */
 #define SA1_API_PLAYABLE 1
 
 /* ---- the question mark (SA1_API_QUESTION, round 0.9.9; sadc docs/research/gsa1_099_plan.md 5.3, playable099.md 5) ------------- */
@@ -3623,7 +3657,7 @@ SA1_API sa1_status sa1_frontend_set_slot_skin(sa1_frontend *fe, int32_t slot, co
 #define SA1_DRAW_SKIN_TRAIL            0x8000u  /* the draw is one of the skin's trails: draw SA1_TEXTURE_VARIANT_SKIN_FIRST + the skin's slot of its texture */
 #define SA1_TEXTURE_VARIANT_SKIN_FIRST 16u      /* + the skin's slot (0..15): kind 0, Sonic's SON_EFF archive, lcharge01-04 */
 /* ---- skins from files (SA1_API_SKIN_FILE 1, 1.0.0-beta1b lane r1b-lib; sadc docs/research/gsa1_100_skins.md 3.3 as revised [14.1bp] [14.1bq], with the owner's answers
- *      37-42 of rounds plan 14.1br: beta 1b is the first of two builds, beta 1c adds Super Sonic, the upgrade pieces, the aura file and the quills) -------------------
+ *      37-42 of rounds plan 14.1br; 1.0.0-beta2 adds beta 1c's part, the owner's answers 35, 37-39 and 50-52: Super Sonic, the upgrade pieces, the aura file, the quills) --
  * A skin whose figure comes from SA Tools model files (.sa1mdl: Ninja Basic, the Dreamcast layout; a Mod Loader mod's "basicdxmodel" files are the same files) that the
  * host read: a sa1_skin_desc with `file` set, worn through SA1_CREATE_SKIN, SA1_FOLLOW_SKIN or sa1_frontend_set_slot_skin as a disc skin is. libsa1 opens no file and
  * reads the host's buffers only during the call (nothing is kept but its own checked copy of the drawn trees). Its pictures (PVMX, PVM, PRS, PVR, PNG, JPEG, DDS) are
@@ -3633,31 +3667,35 @@ SA1_API sa1_status sa1_frontend_set_slot_skin(sa1_frontend *fe, int32_t slot, co
  * D12 the link fade of the joints the world draws no frame for; D9 the plant (smoothed: "smooth skins" below; SA1_SKIN_ANIM_NO_PLANT turns it off); D13 the stitch (SA1_SKIN_ANIM_NO_STITCH,
  * _STITCH_HALF); D6 the glow shells of the file's parts (SA1_SKIN_ANIM_GLOW, _GLOW_GAME); D8 the trails in trail_rgb's hue (SA1_SKIN_ANIM_TRAIL); H4 / H5 the missing
  * pictures. FLY, WALK and the PACE field mean nothing to a file skin.
- * BETA 1B DRAWS THE PLAIN PARTS ONLY. Not in this version (1.0.0-beta1c, a later round; every such name below says "beta 1c"): D14 the Super body and ball (a file skin's
- * world is never Super capable, as every skin's: SA1_CREATE_SKIN with SA1_CREATE_SUPER_CAPABLE stays SA1_ERR_INVALID_ARGUMENT), D15 the upgrade pieces (R-U2: the
- * world's upgrades show on a file skin as its plain parts, whatever upgrades says), D16 the aura file (AURA files are told and listed; the glow is the shells), D17 the
- * quill sway (reserved, read by nothing). The roles of those files are still told by measure and reported, so a host can list them. */
+ * WHAT IS DRAWN (1.0.0-beta2: beta 1c's part, SA1_API_SKIN_SUPER at this section's end; gsa1_100_skins.md 3.12, 3.15; build/research/plan100b2/1c): the plain parts
+ * as beta 1b drew them and, render step only: D14 a skin with a Super Sonic body file (SUPER_BODY) may be worn in the General form's world (SA1_CREATE_SKIN with
+ * SA1_CREATE_SUPER_CAPABLE, kind 0, SA1_CREATE_SUPER with SA1_SUPER_GENERAL; a disc skin or another Super world: SA1_ERR_INVALID_ARGUMENT as before), and while the
+ * world draws Super Sonic it draws its Super body posed as its body is and its SUPER_BALL (none: the game's own golden Super ball), the glow in the Super form's
+ * colours (sa1_skin_file_desc.super_glow_rgb when given), no trail mark and no upgrade piece; a skin without one never turns Super (the owner's answer 39:
+ * SA1_ERR_UNSUPPORTED); D15 the upgrade pieces of the upgrades the world shows (R-U2: the skin's own piece, else the game's where its body fits, as `upgrades` and
+ * the SA1_SKIN_ANIM_UPG field allow); D16 an AURA file in the game's three aura passes (SA1_SKIN_ANIM_AURA_SHELLS: D6's shells); D17 the quill sway on the skin's
+ * head, only with SA1_SKIN_ANIM_QUILLS (the owner's answer 38: off by default). Every told role is reported, drawn or not. */
 #define SA1_API_SKIN_FILE 1
 struct sa1_skin_file_desc;
 #define SA1_SKIN_ROLE_AUTO         0xFFFFFFFFu  /* libsa1 tells by measure (G-SA1 always hands this) */
 #define SA1_SKIN_ROLE_BODY         0u   /* required: the base body's parent list, at least 14 meshed nodes, at least half its drawn triangles textured */
 #define SA1_SKIN_ROLE_CURLED       1u   /* the base's curled shape: with meshes, drawn in the world's curled rows; without, the BODY curled */
 #define SA1_SKIN_ROLE_BALL         2u   /* one node, one mesh, each axis within 25 % of the base ball's, the smallest at least 0.70 of the largest; none: the base's own ball */
-#define SA1_SKIN_ROLE_RING         3u   /* the base's worn ring object's shape: the skin's own ring piece (3.15.1; told and listed, drawn from beta 1c) */
-#define SA1_SKIN_ROLE_SHOES        4u   /* a worn shoe object's shape: the skin's own shoe piece; right or left by the root's side (told and listed, drawn from beta 1c) */
-#define SA1_SKIN_ROLE_SUPER_BODY   5u   /* a second body-shaped file whose head rises at least 10 degrees more (3.4): drawn in Super pairs from beta 1c; told and listed in beta 1b */
-#define SA1_SKIN_ROLE_SUPER_BALL   6u   /* the second ball: drawn in Super pairs from beta 1c; told and listed in beta 1b */
-#define SA1_SKIN_ROLE_HEAD         7u   /* one node with the BODY's node 22 point count: drawn only for a BODY without a head mesh (the quill sway's original from beta 1c) */
-#define SA1_SKIN_ROLE_AURA         8u   /* the body's parent list, under 14 meshed nodes, nothing drawn textured: the game's aura passes from beta 1c (D16); told and listed */
+#define SA1_SKIN_ROLE_RING         3u   /* the base's worn ring object's shape: the skin's own ring piece (3.15.1: drawn where the world shows the ring) */
+#define SA1_SKIN_ROLE_SHOES        4u   /* a worn shoe object's shape: the skin's own shoe piece; right or left by the nearer of the base's two worn shoes (3.15.1) */
+#define SA1_SKIN_ROLE_SUPER_BODY   5u   /* a second body-shaped file whose head rises at least 10 degrees more (3.4): drawn in Super pairs (3.12; the skin turns Super only with one) */
+#define SA1_SKIN_ROLE_SUPER_BALL   6u   /* the second ball: drawn in Super pairs (none: the game's own Super ball) */
+#define SA1_SKIN_ROLE_HEAD         7u   /* one node with the BODY's node 22 point count: drawn only for a BODY without a head mesh; the quill sway's original (3.15.3) */
+#define SA1_SKIN_ROLE_AURA         8u   /* the body's parent list, under 14 meshed nodes, nothing drawn textured: drawn in the game's aura passes (D16) */
 #define SA1_SKIN_ROLE_PICKUP_RING  9u   /* told and listed; nothing places it in this version */
 #define SA1_SKIN_ROLE_PICKUP_SHOES 10u
 #define SA1_SKIN_ROLE_OTHER        11u  /* listed, never drawn, never a refusal */
 #define SA1_SKIN_ROLES             12u
 #define SA1_SKIN_ROLE_REFUSED      0xFFu        /* sa1_skin_file_info.role of a file the parser refused */
 #define SA1_SKIN_UPGRADES_NONE     0u   /* skin.ini upgrade_model_compatibility (3.15.1): never a piece; Character Select's upgrade circle red */
-#define SA1_SKIN_UPGRADES_PARTIAL  1u   /* its own pieces only (beta 1c draws them) */
-#define SA1_SKIN_UPGRADES_FULL     2u   /* its own pieces, else the game's where the BODY fits (beta 1c draws them) */
-#define SA1_SKIN_UPGRADES_AUTO     3u   /* no such line (a Mod Loader mod): as FULL; the report's upgrades_drawn says what is drawn (beta 1b: NONE, the plain parts) */
+#define SA1_SKIN_UPGRADES_PARTIAL  1u   /* its own pieces only */
+#define SA1_SKIN_UPGRADES_FULL     2u   /* its own pieces, else the game's where the BODY fits */
+#define SA1_SKIN_UPGRADES_AUTO     3u   /* no such line (a Mod Loader mod): as FULL; the report's upgrades_drawn says what is drawn */
 #define SA1_SKIN_TOLD_MEASURE      0u   /* sa1_skin_file_info.told: the role came from the measure */
 #define SA1_SKIN_TOLD_HOST         1u   /* the host's items ordered a tie the measure could not break */
 #define SA1_SKIN_TOLD_ORDER        2u   /* the sorted order broke the tie */
@@ -3686,7 +3724,7 @@ struct sa1_skin_file_desc;
 #define SA1_SKIN_FOUND_KIND        4u   /* an object item naming an attach, or the reverse */
 /* the pictures (3.7) */
 #define SA1_SKIN_SET_BASE          0u   /* the base's model archive (Sonic: SONIC): BODY, CURLED, BALL, HEAD, own upgrade pieces */
-#define SA1_SKIN_SET_SUPER         1u   /* the base's Super archive (SUPERSONIC): SUPER_BODY, SUPER_BALL; none: the BASE set. Decoded only when a Super role is drawn (beta 1c) */
+#define SA1_SKIN_SET_SUPER         1u   /* the base's Super archive (SUPERSONIC): SUPER_BODY, SUPER_BALL; none: the BASE set. Decoded when a Super role is kept */
 #define SA1_SKIN_SET_HUD           2u   /* the base's lives icon (Sonic: CON_REGULAR texture 12) */
 #define SA1_SKIN_SETS              3u
 #define SA1_SKIN_SET_AUTO          0xFFFFFFFFu
@@ -3710,13 +3748,13 @@ struct sa1_skin_file_desc;
 #define SA1_SKIN_SRC_INFO_MAX      64u          /* [RS2.4] rows of the report's source table; num_srcs stays the true count */
 /* SA1_COPT_SKIN_ANIM of a file skin: one table (2b SK27); FLY 1, WALK 2, GLOW 4, TRAIL 8, NO_PLANT 16 and PACE (bits 8-18) are beta 1's and 1a's (FLY, WALK and PACE
  * are ignored by a file skin). A disc skin ignores all of these. Read every pair: at once, no re-creation */
-#define SA1_SKIN_ANIM_GLOW_GAME    32u        /* the glow shells (and from beta 1c the aura file's passes) in the passes' own colours, whatever glow_rgb says (3.9.8) */
+#define SA1_SKIN_ANIM_GLOW_GAME    32u        /* the glow shells and the aura file's passes in the passes' own colours, whatever glow_rgb says (3.9.8) */
 #define SA1_SKIN_ANIM_NO_STITCH    64u        /* D13 off: the pieces rigid where they were built to meet (3.14) */
 #define SA1_SKIN_ANIM_STITCH_HALF  128u       /* D13 meets halfway (the game's weld type 1) instead of the lower piece taking the upper's points */
-#define SA1_SKIN_ANIM_SUPER_OWN    0x80000u   /* beta 1c (reserved, read by nothing in beta 1b): a Super role the files lack: the skin's BODY / BALL */
-#define SA1_SKIN_ANIM_QUILLS       0x100000u  /* beta 1c (reserved, read by nothing in beta 1b): D17 on, the game's quill passes on the file's head (the owner's answer 38: a choice, off by default) */
-#define SA1_SKIN_ANIM_AURA_SHELLS  0x200000u  /* beta 1c (reserved, read by nothing in beta 1b): D6's shells even with an AURA file (beta 1b always draws the shells) */
-#define SA1_SKIN_ANIM_UPG_SHIFT    22u        /* beta 1c (reserved, read by nothing in beta 1b): bits 22-23: 0 the skin's word, 1 never the game's pieces, 2 no piece at all */
+#define SA1_SKIN_ANIM_SUPER_OWN    0x80000u   /* reserved, read by nothing (the owner's answer 39: a skin without Super Sonic files never turns Super, so no Super role is drawn from its BODY / BALL) */
+#define SA1_SKIN_ANIM_QUILLS       0x100000u  /* D17 on: the game's quill passes on the file's head (the owner's answer 38: a choice, off by default; no create sets it) */
+#define SA1_SKIN_ANIM_AURA_SHELLS  0x200000u  /* D6's shells even with an AURA file */
+#define SA1_SKIN_ANIM_UPG_SHIFT    22u        /* bits 22-23: 0 the skin's word, 1 never the game's pieces, 2 no piece at all */
 #define SA1_SKIN_ANIM_UPG_MASK     0xC00000u
 /* ---- smooth skins and the wider stitch (the release after 1.0.0-beta1b; sadc docs/research/gsa1_100_jitter.md 4) ---------------- */
 #define SA1_API_SKIN_SMOOTH          1
@@ -3775,7 +3813,7 @@ typedef struct sa1_skin_file_desc {
     uint32_t struct_size;              /* sizeof(sa1_skin_file_desc) */
     const sa1_skin_file *files;        /* sorted by the host (lower case, then bytes): the order breaks the last ties */
     uint32_t num_files;                /* 0: wear the loaded skin of this id (SA1_ERR_NOT_LOADED, fault HOST, when there is none) */
-    uint32_t upgrades;                 /* SA1_SKIN_UPGRADES_* (beta 1b: reported, the plain parts drawn whatever it says) */
+    uint32_t upgrades;                 /* SA1_SKIN_UPGRADES_* (R-U2; the SA1_SKIN_ANIM_UPG field lowers it per wearer) */
     const sa1_skin_item *items;        /* a Mod Loader data INI's items, or NULL */
     uint32_t num_items;                /* at most SA1_SKIN_ITEMS_MAX */
     sa1_skin_item_info *items_out;     /* num_items entries, written by sa1_skin_check / sa1_skin_preload; may be NULL */
@@ -3785,6 +3823,9 @@ typedef struct sa1_skin_file_desc {
     uint32_t pic_max;                  /* 256, 512 or 1024 (0: 1024): the largest side held */
     uint32_t life_icon;                /* 1: the skin's lives icon is made into the HUD set (a skin.ini's use_life_icon=true with its picture handed as a single of set
                                           SA1_SKIN_SET_HUD; a Mod Loader skin: the entry carrying the base's lives icon's global index); 0: none */
+    float super_glow_rgb[3];           /* 1.0.0-beta2 (SA1_API_SKIN_SUPER; the owner's answer 52, skin.ini super_glow): the glow's colour while the skin is Super,
+                                          each 0 to 1, remapped from the Super form's passes as glow_rgb is from the normal form's; all 0: the Super form's own glow
+                                          (gold with SA1_SUPOPT_LSD_GOLD); out of 0..1: ignored with a line. Read when struct_size covers it */
 } sa1_skin_file_desc;
 /* sa1_skin_desc grows at its end (`file`, read when struct_size covers it). For a file skin id is required (at most SA1_SKIN_ID_MAX bytes; the identity is "id:" + id
  * as for any skin); base_kind (0), scale (0: 1), glow_rgb, glow_inflate (G-SA1 hands 0.30 for every file skin: 3.9.8) and trail_rgb are read; the disc fields, the
@@ -3827,16 +3868,16 @@ typedef struct sa1_skin_report {
     uint32_t fault;                    /* the skin's: SA1_SKIN_FAULT_* */
     char reason[160];                  /* the first refusal in plain words: numbers and the host's file names only */
     uint32_t slot, archive, generation;   /* archive 64 + slot (0xFFFFFFFF for sa1_skin_check); generation + 1 at each re-take of a slot or re-make of pictures */
-    uint32_t roles_drawn, roles_unused;   /* bits 1u << SA1_SKIN_ROLE_* (beta 1b draws BODY, CURLED with meshes, BALL and HEAD; every other told role is unused) */
+    uint32_t roles_drawn, roles_unused;   /* bits 1u << SA1_SKIN_ROLE_*: BODY, CURLED with meshes, BALL, HEAD for a BODY without a head mesh; SUPER_BODY / SUPER_BALL when the skin turns Super, AURA / RING / SHOES when the pieces and the aura are drawn (1.0.0-beta2); every other told role is unused */
     uint32_t num_files;
     sa1_skin_file_info file[SA1_SKIN_FILE_MAX_FILES];
     uint32_t parts, points, triangles;    /* the BODY as drawn */
     uint32_t ball_points, ball_triangles; /* the BALL; 0: the base's own */
-    uint32_t super_parts, super_points, super_triangles, super_ball_triangles;   /* the Super roles as told (drawn from beta 1c); 0: none */
+    uint32_t super_parts, super_points, super_triangles, super_ball_triangles;   /* the Super roles as told (drawn while the skin is Super); 0: none */
     float disc_head_rise[2];              /* the disc's Sonic and Super body, once a load (3.4) */
     uint32_t items_found, items_missing, items_other, roles_disagree;           /* 3.13.5 */
-    uint32_t upg_own, upg_fit, upgrades_drawn; float upg_dist[4];               /* 3.15.1, beta 1c: 0, 0, SA1_SKIN_UPGRADES_NONE and 0 in beta 1b (plain parts) */
-    uint32_t aura_parts, aura_triangles, quills_points, quills_moved;           /* 3.15.2 (the AURA file as told), 3.15.3 (beta 1c: 0) */
+    uint32_t upg_own, upg_fit, upgrades_drawn; float upg_dist[4];               /* 3.15.1: SA1_UPGRADE_* bits with a piece of its own; whose game piece fits; the word drawn with; per swap the largest distance */
+    uint32_t aura_parts, aura_triangles, quills_points, quills_moved;           /* 3.15.2 (the AURA file as told), 3.15.3 (the head the quill sway runs on, its points behind the game's line; 0: none) */
     uint16_t stitch_join[16][3];          /* the BODY's first 16 joins: source node, destination node, points */
     uint32_t num_pics; sa1_skin_pic_info pic[SA1_SKIN_TEX_MAX];
     uint32_t num_srcs; sa1_skin_src_info src[SA1_SKIN_SRC_INFO_MAX];   /* [RS2.4] num_srcs the true count; at most 64 rows written, the log
@@ -3852,10 +3893,10 @@ typedef struct sa1_skin_report {
 } sa1_skin_report;
 typedef struct sa1_skin_frame_info {   /* the last pair of a character wearing a file skin, for the host's self-check lines (3.15) */
     uint32_t struct_size, pairs;
-    uint32_t upg_shown, upg_own_drawn, upg_game_drawn, upg_plain;   /* beta 1c's R-U1 / R-U2: 0 in beta 1b */
+    uint32_t upg_shown, upg_own_drawn, upg_game_drawn, upg_plain;   /* R-U1 / R-U2: SA1_UPGRADE_* bits this pair: shown by the world, drawn as own pieces, as the game's, as the plain parts */
     uint32_t aura_passes, aura_parts, quills_found, quills_moved; float quills_largest; int32_t quills_ang[3];   /* aura_passes: the game's passes noted this
-                                                                                                                  pair (the shells drew in them); the rest beta 1c */
-    uint32_t super_pair, stitch_sealed;   /* super_pair: beta 1c, 0 in beta 1b; stitch_sealed: met points sealed this pair (D13) */
+                                                                                                                  pair; aura_parts: the aura file's parts drawn in each; the head step found, points moved, the largest move, its angles */
+    uint32_t super_pair, stitch_sealed;   /* super_pair: 1 when the pair drew the Super body or ball (3.12.4); stitch_sealed: met points sealed this pair (D13) */
     /* lane r1b-lib, beta 1b */
     uint32_t parts, triangles;            /* the file's parts and triangles drawn this pair (the shells not counted) */
     uint32_t ball, curled;                /* 1: the BALL / the CURLED file was drawn this pair */
@@ -3880,8 +3921,451 @@ SA1_API sa1_status sa1_skin_pictures(sa1_context *ctx, const sa1_skin_desc *skin
 SA1_API sa1_status sa1_skin_pictures_selftest(char *line, uint32_t line_size);
 /* SA1_ERR_NOT_FOUND: no pair yet (or no such character); SA1_ERR_UNSUPPORTED: not a file skin */
 SA1_API sa1_status sa1_character_skin_frame(sa1_context *ctx, sa1_character_id id, sa1_skin_frame_info *out);
-/* SUPER SONIC ON A FILE SKIN (3.12) is beta 1c: in beta 1b SA1_CREATE_SKIN with SA1_CREATE_SUPER_CAPABLE stays SA1_ERR_INVALID_ARGUMENT for every skin, a file skin
- * included (beta 1c: only for a file skin, kind 0, super_flags with SA1_SUPER_GENERAL). The Super roles' numbers are reported all the same. */
+/* SUPER SONIC ON A FILE SKIN (3.12, 1.0.0-beta2): SA1_CREATE_SKIN with SA1_CREATE_SUPER_CAPABLE is taken only for a file skin, kind 0, SA1_CREATE_SUPER with
+ * SA1_SUPER_GENERAL (else SA1_ERR_INVALID_ARGUMENT, as for every disc skin), and only when it keeps a Super Sonic body (else SA1_ERR_UNSUPPORTED, the owner's answer
+ * 39); the world is the General world byte for byte. SA1_API_SKIN_SUPER says that this libsa1 draws a file skin's Super body and ball, upgrade pieces, aura file
+ * and quills, and reads sa1_skin_file_desc.super_glow_rgb. */
+#define SA1_API_SKIN_SUPER 1
+
+/* ---- SET catalogue 1.0 (SA1_API_SET_CATALOGUE; 1.0.0-beta2, master R2 100-A and R3 100-B; sadc docs/research/
+ *      gsa1_100_set.md 11 (the contract of 100-A, frozen: R100.15), 3.5, 3.6, 10.3, 10.4 with its Review RS.1-RS.4, RS.11;
+ *      gsa1_100_plan.md 3.2, 3.3 with its Review R100.1-R100.13) -------------------------------------------------------- */
+/*
+ * SA1_API_SET_CATALOGUE tells a host that this header has the 1.0 catalogue of the SET layer (SA1_API_SET above): the types
+ * 5..28 beside 1..4, the record's raw rotation words, how each type's params reach the game, the third window budget, the
+ * land pool and the heap spent within a step, the jump panels' rules, the follower worlds' rows and the general "used"
+ * state. FROZEN: no later version changes a number, a field or a meaning of this section without a new catalogue version;
+ * a row may only become available and a bound may only widen. Later types take ids from 29 (the host's own from 1003),
+ * never renumbered, never reused. Structs grow only at their end, read when struct_size covers the new fields (an older
+ * record, configuration or description keeps its meaning exactly).
+ *
+ * THE ROWS (sa1_object_count = 28; sa1_object_info_get; LIB gen/objtypes.tsv, compared with the library's table by
+ * tests/set_test.c). available is 1 only while the type's code is in this build (the existing check) and the library runs
+ * the type; sa1_set_add refuses a row that is not available (SA1_ERR_UNSUPPORTED), so the rows exist before their code. In
+ * 1.0.0-beta2: 5-13 (100-A) and 14-24 (100-B) once their code is in the build; 25-28 are their numbers only (available 0
+ * until a later round). Ids 1000-1002 are the host's own types of a SET file (a Shard Placement, Board On, Board Off): never
+ * a library record (sa1_set_add: SA1_ERR_INVALID_ARGUMENT, as any id that is not a row).
+ *
+ * WHAT EACH TYPE READS (params = the SET entry's scl as the game reads it, SA1 units unless SA1_SCL_POINT; "full" = the
+ * rotation as the game's njRotateZ, X, Y; "yaw" = SA1_SET_ROT_Y; a raw axis is a word, never the rotation):
+ *   5-8 C CUBE, C CYLINDER, C SPHERE, WALL   params: the shape's sizes (the game adds 10); full
+ *   9 SPRING      params[1] the added launch speed (params[0] and [2] are the game's own work area: overwritten); full
+ *   10 SPRINGB    params[0] no-control steps (the game takes max(x, 0)), params[1] the added launch speed; full
+ *   11 O SPRING H params[0] the width, params[1] the added launch speed; full
+ *   12 O AXPNL    params[0] the speed (0 or less: 14), params[1] the no-control time (0 or less: 60); full
+ *   13 O JPanel   params[0] the panel number (the game: truncated, 10 or more or below 0 is 0); full
+ *   14 O Save Point  nothing read; full
+ *   15 O SWITCH   params[0] the kind, an integer 0..4; params[1] the switch id, an integer 0..31; params[2] the timer; full
+ *   16 O LINE RING   params (x length, y length, ring interval - 20); raw X the switch id 0..31; yaw
+ *   17 O LINE RING V params (radius - 20, y length, ring interval - 24); raw X the switch id 0..31; yaw
+ *   18 O TOGE     params[0] and params[2] the counts, integers 0..16 (the game: under 1 is 1); raw X the orientation (the
+ *                 game masks 0xC000); yaw
+ *   19 O IRONB    params (the arm, clamped by the game to -5..50; the y travel range; the speed / parts word); raw Y the
+ *                 spin speed; X and Z from the rotation (full order, Y left out)
+ *   20 O FeBJG    params (the y travel range, the y travel speed, -); raw Z "ground move" (1: on); X and Y from the rotation
+ *   21 Rocket H, 22 Rocket V: params = the target, an absolute HOST point (SA1_SCL_POINT: converted like position and
+ *                 bounded like it); yaw. 23 Rocket HS, 24 Rocket VS (armed by a switch): the same, raw X the switch id 0..15
+ *   25 O RELEASE, 26 O BALOON, 28 O KN HINT: yaw, nothing read. 27 O EME P: raw X and Z (a host's emerald hunt)
+ * The library's bounds (info.param_min / param_max / param_int / raw_max) are what can fault or hang; a value outside them
+ * is SA1_ERR_INVALID_ARGUMENT, never clamped (a host's own bounds lie inside them).
+ *
+ * RAW WORDS (sa1_set_record.flags, raw_ang): with SA1_SET_REC_RAW_X / _Y / _Z the SET entry's ang.x / y / z is raw_ang[0]
+ * / [1] / [2] as given; a raw axis of the type (info.raw_axes) without its flag is 0, whatever the rotation; the other axes
+ * come from the rotation in the type's rotation_order. A flag on an axis the type does not list, a word above its raw_max,
+ * or reserved not 0: SA1_ERR_INVALID_ARGUMENT. A record whose struct_size ends before raw_ang has no words (flags 0).
+ *
+ * THE WINDOW (every world, at its pair start; SA1_API_SET's rules, and): three budgets - ring tasks (ring_window: RING 1, a
+ * ring group or an O LINE RING / V its rings as the game makes them), boxes (box_window: the item boxes and O SWITCH, which
+ * the game puts on CCL list 2) and OTHER (sa1_set_config.other_window: the CCL list 4 objects); a record's units are its
+ * weighted cost: O TOGE max(1, x count * z count / 8), O IRONB 4, every other 1. SA1_SET_BUDGET_NONE (O EME P) costs
+ * nothing and is taken first. The window also spends the game's moving-land pool (256 entries, 8C052A1E: O SWITCH and
+ * O IRONB write through it untested, a rocket's launcher takes one: info.land): the selected records' sum stays at most
+ * SA1_SET_LAND_MAX; one over it is left out as a full budget is (SA1_EVENT_CAPACITY SA1_CAPACITY_SET_WINDOW).
+ * THE HEAP within a step (replaces the one look at 32 KB): the slots that could spawn in this step are taken budget NONE
+ * first, then nearest first; each is let through only while the game heap's largest free block, less the heap bytes
+ * (info.heap) of what this step has already let through, stays at SA1_SET_HEAP_HEADROOM or more; the others are held as
+ * before (SA1_CAPACITY_SET_HEAP) and try again at the next step.
+ * JUMP PANELS (13): while no present record of type 13 with the game's number 0 that this world's kind runs is in the
+ * context, the window gives no type 13 record a slot in this world (the game's 8C05E788 writes through the panel list's
+ * NULL entry 0); this is a safety rule, never an option. With such a panel 0 the panels are a chain: every present type 13
+ * record of the world's kind takes a slot in the same pass (their list entries have attribute 2, "always": the context's
+ * range never reaches them), or none of them when the budget cannot hold them all; the heap rule holds the whole chain or
+ * none of it.
+ * FOLLOWER WORLDS: a type with info.mirror 0 never runs in a follower world (the panels, the checkpoint, the switch and its
+ * ring lines, the iron ball, the rockets, the capsule, the balloon: their logic reads player 0, which is a proxy there).
+ * RANGE: SA1_SET_RANGE_SET types follow sa1_set_config.range as the four types of SA1_API_SET; SA1_SET_RANGE_FIXED keep
+ * their own list entry (O JPanel, O EME P).
+ * USED (SA1_SET_STATE_USED, the same bit as SA1_SET_STATE_BROKEN: the condition's 0x0004) applies to every type whose
+ * info.states has it: the ground item box (broken) and O Save Point (lit: the game sets it when the checkpoint is passed;
+ * SA1_SET_EVENT_BROKEN reports it, from the record's slot, never from inside 8C064EF6, R100.12; sa1_set_state forces it as
+ * for the box). BROKEN on a type without it stays SA1_ERR_INVALID_ARGUMENT.
+ * THE TOUCH RULE gains, by type: a rocket is never freed while it carries a character (until it lets go). Draws of every
+ * available type's tasks and of their child tasks carry SA1_DRAW_OBJECT.
+ * A world with no records runs exactly as before: everything here is behind records existing (the strict reference
+ * traces are the proof).
+ */
+#define SA1_API_SET_CATALOGUE 1         /* the catalogue's version 1.0 */
+
+/* object types 5..28 (gen/objtypes.tsv; the game's list names) */
+#define SA1_OBJTYPE_C_CUBE         5u   /* "C CUBE" 8C02DF20: an invisible box */
+#define SA1_OBJTYPE_C_CYLINDER     6u   /* "C CYLINDER" 8C02DE86 */
+#define SA1_OBJTYPE_C_SPHERE       7u   /* "C SPHERE" 8C02DE20 */
+#define SA1_OBJTYPE_WALL           8u   /* "WALL" 8C02DF86 */
+#define SA1_OBJTYPE_SPRING         9u   /* "SPRING" 8C065800 */
+#define SA1_OBJTYPE_SPRINGB        10u  /* "SPRINGB" 8C065EE4: the air spring */
+#define SA1_OBJTYPE_O_SPRING_H     11u  /* "O SPRING H" 8C067E40: the wide spring */
+#define SA1_OBJTYPE_O_AXPNL        12u  /* "O AXPNL" 8C059B48: the dash panel */
+#define SA1_OBJTYPE_O_JPANEL       13u  /* "O JPanel" 8C05EB76: a jump panel */
+#define SA1_OBJTYPE_O_SAVE_POINT   14u  /* "O Save Point" 8C064F40: the checkpoint */
+#define SA1_OBJTYPE_O_SWITCH       15u  /* "O SWITCH" 8C067480 */
+#define SA1_OBJTYPE_O_LINE_RING    16u  /* "O LINE RING" 8C061C40: rings that appear with a switch */
+#define SA1_OBJTYPE_O_LINE_RING_V  17u  /* "O LINE RING V" 8C062020: the same in an arc */
+#define SA1_OBJTYPE_O_TOGE         18u  /* "O TOGE" 8C0682A0: spikes */
+#define SA1_OBJTYPE_O_IRONB        19u  /* "O IRONB" 8C05BD00: the swinging iron ball */
+#define SA1_OBJTYPE_O_FEBJG        20u  /* "O FeBJG" 8C05C8B2: the moving iron ball */
+#define SA1_OBJTYPE_ROCKET_H       21u  /* "Rocket H" 8C063100 */
+#define SA1_OBJTYPE_ROCKET_V       22u  /* "Rocket V" 8C063360 */
+#define SA1_OBJTYPE_ROCKET_HS      23u  /* "Rocket HS" 8C063220: armed by a switch */
+#define SA1_OBJTYPE_ROCKET_VS      24u  /* "Rocket VS" 8C063480: armed by a switch */
+#define SA1_OBJTYPE_O_RELEASE      25u  /* "O RELEASE" 8C062640: the capsule (a later round) */
+#define SA1_OBJTYPE_O_BALOON       26u  /* "O BALOON" 8C059E20 (a later round) */
+#define SA1_OBJTYPE_O_EME_P        27u  /* "O EME P" 8C05B6C0: an emerald piece (a later round; never in a SET file) */
+#define SA1_OBJTYPE_O_KN_HINT      28u  /* "O KN HINT" 8C061920 (reserved for 1.5.0) */
+#define SA1_OBJTYPE_COUNT          28u  /* sa1_object_count of this catalogue; the next id is 29 */
+/* the host's own types of a SET file (never a library record) */
+#define SA1_OBJTYPE_HOST_SHARD_PLACEMENT 1000u
+#define SA1_OBJTYPE_HOST_BOARD_ON        1001u
+#define SA1_OBJTYPE_HOST_BOARD_OFF       1002u
+
+/* sa1_set_record.flags (0 stays valid for every type) */
+#define SA1_SET_REC_RAW_X 0x1u      /* the SET entry's ang.x is raw_ang[0] */
+#define SA1_SET_REC_RAW_Y 0x2u      /* ang.y is raw_ang[1] */
+#define SA1_SET_REC_RAW_Z 0x4u      /* ang.z is raw_ang[2] */
+
+/* sa1_object_info.scl_kind */
+#define SA1_SCL_GAME  0u            /* params are the SET entry's scl as given (SA1 units where they are lengths) */
+#define SA1_SCL_POINT 1u            /* params are an absolute host-space point, converted like position and bounded like it */
+
+/* sa1_object_info.range_kind */
+#define SA1_SET_RANGE_SET   0u      /* the list entry follows sa1_set_config.range (as the four types of SA1_API_SET) */
+#define SA1_SET_RANGE_FIXED 1u      /* the type keeps its own list entry (O JPanel: attribute 2, always) */
+
+/* sa1_object_info.budget (beside SA1_SET_BUDGET_RING 1 and SA1_SET_BUDGET_BOX 2) */
+#define SA1_SET_BUDGET_OTHER 3u     /* counted in sa1_set_config.other_window */
+#define SA1_SET_BUDGET_NONE  4u     /* counted in no budget, taken first (O EME P) */
+
+/* the general "used" state (the condition's 0x0004; see above) */
+#define SA1_SET_STATE_USED SA1_SET_STATE_BROKEN
+
+#define SA1_SET_OTHER_WINDOW_MAX 256u   /* other_window's ceiling (CCL list 4 holds 512 entries, shared with a broken box's
+                                           shell); the default is 64 */
+#define SA1_SET_LAND_MAX         192u   /* the window's moving-land entries per world (of the pool's 256; 64 stay free) */
+#define SA1_SET_HEAP_HEADROOM    32768u /* bytes left in the game heap's largest free block after a step's spawns */
+
+/* ---- host motions (SA1_API_MOTION, libsa1 0.7, G-SA1 1.0.0-beta2; sadc docs/research/gsa1_100_photo.md 6, 8.1, 10) -----------
+ * Animation files made outside the game, read from the caller's bytes: an SA Tools .saanim of version 2 (a node motion of type
+ * 3 or 7 with 32-bit rotations; G-SA1's made poses are the same bytes in files named .saanim.dat). libsa1 never opens a file:
+ * the host gives a buffer and its length. Every field is bounded (photo 6.4) and read through bounds-checked accessors that
+ * count every read; the one allocation is made after the whole file passed, and nothing is kept on a refusal. A loaded motion
+ * lives in the context until sa1_motion_free or until the disc is unloaded (sa1_unload_disc, sa1_shutdown). It plays on a
+ * character as an SA1_EMOTE_MOTION step of sa1_character_emote_ex (the next section): the world copies it into its own
+ * animation block in segment 0x18 in the game's layout (an NJS_MOTION, its per-node table and its key lists, with one stop key
+ * of frame 0xFFFFFFFF and the last key's values after every list), made at the world's first copy (SA1_MOTION_WORLD_BUDGET
+ * bytes) and emptied when no emote of that world holds a copy. Game thread. A reference world never calls any of it.
+ * Refusals of a file: SA1_ERR_INVALID_ARGUMENT, the reason in sa1_last_error in plain words (photo 6.4: "not an SA Tools
+ * animation", "made by an older or newer SA Tools (version N)", "too big (over 16 MB)", "too short", "longer than 10
+ * minutes", "uses 16-bit rotations (chao-style); not in 1.0.0", "a face, camera or other kind of animation: only body
+ * animations", "damaged (...)", "part P: ...", "too long for one character (at most N seconds)"), logged at DEBUG (a file is
+ * the host's data: a refusal is the call's normal answer). */
+#define SA1_API_MOTION 1
+typedef uint32_t sa1_motion_id;                 /* 0 = none */
+#define SA1_MOTION_MAX_FILE     (16u << 20)     /* bytes of one file (G-SA1 asks file.Size first and never reads a bigger one) */
+#define SA1_MOTION_MAX_PARTS    128u            /* the node matrix table of 8C0583A0 holds 128 */
+#define SA1_MOTION_MAX_FRAMES   36000u          /* 10 minutes at 60 a second */
+#define SA1_MOTION_MAX_COPY     (8u << 20)      /* one world's copy of one animation */
+#define SA1_MOTION_MAX_LOADED   4096u           /* motions loaded at once in a context (SA1_ERR_LIMIT) */
+#define SA1_MOTION_WORLD_BUDGET (8u << 20)      /* a world's animation block: its copies of EVENT and MOTION steps (the next
+                                                   section); "the emote is too long" when the copies do not fit what is left */
+typedef struct sa1_motion_info {
+    uint32_t struct_size;
+    uint32_t parts;                             /* the model's part count the file is for */
+    uint32_t frames;                            /* nbFrame (2..SA1_MOTION_MAX_FRAMES) */
+    uint32_t type;                              /* 3 (position, rotation) or 7 (and scale) */
+    uint32_t copy_bytes;                        /* what a world's copy takes in its animation block */
+    uint32_t flags;                             /* SA1_MOTIONF_* */
+    char     description[128];                  /* the file's DESC chunk, printable ASCII, cut to 127; "" when none */
+} sa1_motion_info;
+#define SA1_MOTIONF_CURVES 0x1u                 /* inp_fn asked for curves: played with straight lines between its keys, as the
+                                                   game's own motion code does (it masks those bits off) */
+/* Checks the bytes and keeps their canonical motion: *out its id (never 0), *info (may be NULL) its numbers.
+ * SA1_ERR_INVALID_ARGUMENT: refused, nothing kept (the reason above); SA1_ERR_LIMIT: SA1_MOTION_MAX_LOADED; SA1_ERR_OUT_OF_MEMORY */
+SA1_API sa1_status sa1_motion_load(sa1_context *ctx, const void *bytes, size_t size, sa1_motion_id *out, sa1_motion_info *info);
+/* The numbers of a loaded motion. SA1_ERR_NOT_FOUND: no such id, or freed */
+SA1_API sa1_status sa1_motion_info_get(const sa1_context *ctx, sa1_motion_id m, sa1_motion_info *out);
+/* SA1_OK when its parts equal the body of `kind` (kind 8: the Super body; a worn skin: Sonic's), with *warn (may be NULL) = 0:
+ * the fit check of gsa1_100_photo.md 6.5 (the keyed part positions at frame 0 against the body's) was measured on the game's
+ * own motions (libsa1 test L8: it doubted all 11 checkable Knuckles motions over Sonic's body, but also 1 of Sonic's own 9)
+ * and is not kept, by 6.5's own rule; the field stays for a later check. Sonic, Knuckles and Big all have 73 parts: the
+ * folder says whose a file is. SA1_ERR_UNSUPPORTED with the reason ("made for
+ * a model with 68 parts; Sonic has 73", "made for the 74-part spin ball"); SA1_ERR_NOT_FOUND (no such motion);
+ * SA1_ERR_NOT_LOADED (no disc, or the kind's set is not loaded); SA1_ERR_INVALID_ARGUMENT (a kind out of range) */
+SA1_API sa1_status sa1_motion_fits(sa1_context *ctx, sa1_motion_id m, int32_t kind, uint32_t *warn);
+/* SA1_OK: freed. SA1_PARTIAL: a world's emote still holds a copy: the id is gone for every call at once (SA1_ERR_NOT_FOUND)
+ * and its memory goes when the last holder lets go. SA1_ERR_NOT_FOUND: no such id */
+SA1_API sa1_status sa1_motion_free(sa1_context *ctx, sa1_motion_id m);
+
+/* ---- the longer queue (SA1_API_EMOTE_EX, libsa1 0.7, G-SA1 1.0.0-beta2; sadc docs/research/gsa1_100_photo.md 4.7, 8.1, 10;
+ *      emotes_ev.md 6, 16.2; gsa1_100_master.md D4-D6) ------------------------------------------------------------------------
+ * sa1_character_emote with up to SA1_EMOTE_EX_MAX steps, each with its own speed and its own blend, and the sources
+ * SA1_EMOTE_EVENT (a cutscene animation of the catalogue, loaded first by sa1_emote_event_load) and SA1_EMOTE_MOTION (a
+ * loaded motion of "host motions", index = its sa1_motion_id). Everything else is sa1_character_emote's: the catalogue, the
+ * start and cancel rules, the states, the flags (SA1_EMOTE_CHAIN, _NO_TRAIL, _IN_AIR, _KEEP_INPUT, _NO_PROPS, _HOLD), the
+ * errors and the sa1_state_ex fields (emote_item = the step's place in its call; emote_row and emote_extra -1 for EVENT and
+ * MOTION steps). Every EVENT and MOTION step of this call is copied into the world's one animation block ("host motions":
+ * SA1_ERR_LIMIT "the emote is too long" when the copies do not fit what is left of it; sa1_character_emote's own EVENT items
+ * keep its two slabs). A MOTION step plays on the kind's main body (kind 8: the Super body; a worn skin draws over Sonic's)
+ * and its parts must equal the body's (sa1_motion_fits; SA1_ERR_INVALID_ARGUMENT with that reason); its speed 1 is
+ * motion_fps of the file's frames a second (one frame per 60 Hz step at 60), as the game paces its own rows. A step's link
+ * is the bridge into it, in pairs (as sa1_emote.link; -1 = the list's); a link of 1 or more into a step drawn on another body
+ * than the step before is refused (SA1_ERR_INVALID_ARGUMENT, "another body"); 0 = none (the plain pop). SA1_EMOTE_APPEND: the
+ * steps go behind the running emote without a clear (its looping last step then ends its cycle and a held one is let go; the
+ * first appended step blends at least 1 pair); SA1_ERR_UNSUPPORTED "nothing plays" when no emote plays.
+ * Eggman (kind 1) and Tikal (kind 4), step E (emotes_ev.md 16.2): their catalogues (24 / 9 rows, Eggman's 3 extras, their 20 /
+ * 36 cutscene animations) and their emotes (sa1_character_emote and _emote_ex, rows, extras, EVENT and MOTION steps) are
+ * offered by a build whose step-E gate is set (libsa1's test L7 passed on their queue and welds under the emote layer); their
+ * queue moves twice a pair, as Amy's and E-102's (their displays draw the queue on every step). A build without the gate
+ * keeps "has no emote list" (sa1_emote_count 0). Never called in a reference world. */
+#define SA1_API_EMOTE_EX 1
+#define SA1_EMOTE_MOTION  3u                    /* sa1_emote_step.source: index = a sa1_motion_id (gsa1_100_master.md D4) */
+typedef struct sa1_emote_step {
+    uint32_t source;                            /* SA1_EMOTE_ROW, _EXTRA, _EVENT, _MOTION */
+    uint32_t index;                             /* the row, the extra index, the EVENT index, the sa1_motion_id */
+    int32_t  play;                              /* SA1_EMOTE_PLAY_*; only the last step may loop */
+    float    speed;                             /* times its own rate (a MOTION step's: motion_fps); 0 = 1, else 1/64..16 */
+    int32_t  link;                              /* the bridge into this step, pairs: -1 = the list's; 0 = none; 1..120 */
+} sa1_emote_step;
+typedef struct sa1_emote_ex {
+    uint32_t struct_size;
+    uint32_t count;                             /* 1..SA1_EMOTE_EX_MAX, played in order */
+    const sa1_emote_step *steps;                /* read during the call, not kept */
+    int32_t  link;                              /* the list's bridge, pairs, as sa1_emote.link (-1 = 8, 0..120), also the way back */
+    uint32_t flags;                             /* SA1_EMOTE_* and SA1_EMOTE_APPEND */
+    float    motion_fps;                        /* MOTION steps: the file's frames a second at speed 1 (60 or 30); 0 = 60 */
+} sa1_emote_ex;
+#define SA1_EMOTE_EX_MAX  32u
+#define SA1_EMOTE_APPEND  0x40u                 /* behind the running emote, without a clear (above) */
+SA1_API sa1_status sa1_character_emote_ex(sa1_context *ctx, sa1_character_id id, const sa1_emote_ex *e);
+
+/* ---- cutscene lines (SA1_API_EMOTE_LINES 1, 1.0.0-beta2 lane b2-ev2-lib; sadc docs/research/emotes_ev.md 16.3, RX.6, RY.7) -----
+ * The subtitle lines of the game's cutscenes (the owner's answer 11: a cutscene's line as a hint beside its animations), read
+ * from the disc of the last sa1_load_disc while the host runs and kept in memory only, as UTF-8, until the disc is unloaded.
+ * libsa1 never writes a line anywhere: no file, no log, no error text; a host must not either (the game's text stays on the
+ * owner's disc). Each cutscene with lines (EVxxxx.PRS, xxxx = sa1_emote_info.event in hex: 177 on the US 1.005 disc, among
+ * them every cutscene of the cutscene animations above that has lines) holds one table of its lines in five languages;
+ * English, French, Spanish and German are offered, Japanese is not. A generated catalogue (src/sa1_emote_lines_table.c from
+ * tools/gen_emote_lines.py: numbers and SHA-1 only) holds per cutscene its file's size and SHA-1, its table's address, its
+ * line count and the SHA-1 of its lines in UTF-8, and per EVENT entry the line said beside it in each cutscene that plays it,
+ * found from the order of the cutscene's script (emotes_ev.md 16.3.3: a hint, not a measured moment). The text: the message
+ * window's layout bytes 0x07 / 0x09 dropped, its row break 0x0A as "\n"; English: printable ASCII and the three two-byte codes
+ * its lines use (as U+2026, "!" and "?"); French, Spanish, German: Windows-1252. Any other byte is dropped and counted
+ * (sa1_emote_lines_info.dropped; on the US 1.005 disc 4 bytes in all, two in French and two in German, none of them in a
+ * cutscene of the cutscene animations). */
+#define SA1_API_EMOTE_LINES 1
+#define SA1_LINES_ENGLISH 1         /* the game's language numbers; 0 (Japanese) is not offered: SA1_ERR_INVALID_ARGUMENT */
+#define SA1_LINES_FRENCH  2
+#define SA1_LINES_SPANISH 3
+#define SA1_LINES_GERMAN  4
+#define SA1_LINE_NONE      0u       /* the cutscene has no lines (line -1) */
+#define SA1_LINE_AS_STARTS 1u       /* "said as it starts": the line on screen when the animation starts */
+#define SA1_LINE_NEXT      2u       /* "said next": the next line its part of the script shows */
+#define SA1_LINE_BEFORE    3u       /* "said before it": the line shown before it, closed since */
+#define SA1_LINE_FIRST     4u       /* "the cutscene's first line": line 0 (its part of the script shows none) */
+#define SA1_LINE_MAX_BYTES 512u     /* a line in UTF-8 with its end byte never needs more (on the disc a line has at most 160 bytes) */
+/* Any thread (the rules of "Preparation on host threads": only the host's allocator and file callbacks; never the log, never
+ * sa1_last_error; never at the same time as sa1_load_disc, sa1_unload_disc, sa1_set_coords or sa1_shutdown of the context):
+ * reads EVxxxx.PRS from the disc of the last sa1_load_disc, checks its size and SHA-1 against the catalogue (a different file is
+ * never accepted: the addresses are those of the US 1.005 disc), unpacks it (LIB's PRS), checks its line table (the table and
+ * every language pointer inside the image and aligned, every line pointer inside it, every line ending within 160 bytes and
+ * starting with 0x07 or 0x09), turns the four languages into UTF-8, checks their SHA-1 against the catalogue's and keeps them;
+ * the image is freed at once. SA1_OK (also when loaded already), SA1_ERR_NOT_LOADED (no disc), SA1_ERR_NOT_FOUND (a cutscene
+ * with no lines, or no such cutscene), SA1_ERR_BAD_HASH (not the US 1.005 file), SA1_ERR_BAD_FORMAT, SA1_ERR_IO,
+ * SA1_ERR_OUT_OF_MEMORY, SA1_ERR_INVALID_ARGUMENT (ctx NULL). A failed file keeps SA1_ERR_BAD_HASH / SA1_ERR_BAD_FORMAT and its
+ * reason (sa1_emote_lines_info_get) until the disc is unloaded; an I/O or memory failure is not kept (the next call tries
+ * again). Two threads loading the same cutscene at once keep one copy. */
+SA1_API sa1_status sa1_emote_lines_load(sa1_context *ctx, uint32_t event);
+/* Any thread: the cutscene's line count (1 or more) once loaded; SA1_ERR_NOT_LOADED (not loaded yet, or no disc),
+ * SA1_ERR_NOT_FOUND (no lines: known from the catalogue, no load needed), the kept failure (SA1_ERR_BAD_HASH, SA1_ERR_BAD_FORMAT),
+ * SA1_ERR_INVALID_ARGUMENT (ctx NULL) */
+SA1_API int32_t    sa1_emote_lines_count(const sa1_context *ctx, uint32_t event);
+/* Any thread: line `line` (0 .. count - 1) of a loaded cutscene in `language` (SA1_LINES_*) as UTF-8 with its end byte, "\n"
+ * between the game's rows (at most SA1_LINE_MAX_BYTES with the end byte). *len (len may be NULL) = its bytes without the end
+ * byte, also on SA1_ERR_LIMIT (size too small; utf8 then holds "" when size > 0). SA1_ERR_INVALID_ARGUMENT (ctx NULL, language
+ * 0 or past 4, line past the count, utf8 NULL with size > 0), else the errors of sa1_emote_lines_count. */
+SA1_API sa1_status sa1_emote_line(const sa1_context *ctx, uint32_t event, int32_t language, uint32_t line, char *utf8,
+                                  size_t size, size_t *len);
+/* Any thread, no disc needed (the catalogue): the line beside EVENT entry `index` of `kind` (sa1_emote_info.source
+ * SA1_EMOTE_EVENT: its place among the kind's EVENT entries) in cutscene `event` (0: its home, sa1_emote_info.event; else one of
+ * sa1_emote_info.events): *line its number in that cutscene (-1 with SA1_LINE_NONE), *how SA1_LINE_*. SA1_ERR_INVALID_ARGUMENT
+ * (no such entry, a cutscene that does not play it, line or how NULL; then *line -1 and *how SA1_LINE_NONE where given),
+ * SA1_ERR_UNSUPPORTED (this build's two catalogues disagree: never in a released build). ctx is not read (it may be NULL). */
+SA1_API sa1_status sa1_emote_line_of(const sa1_context *ctx, int32_t kind, uint32_t index, uint32_t event, int32_t *line,
+                                     uint32_t *how);
+typedef struct sa1_emote_lines_info {
+    uint32_t   struct_size;         /* sizeof(sa1_emote_lines_info) */
+    sa1_status status;              /* SA1_OK loaded, SA1_ERR_NOT_LOADED not yet (or no disc), SA1_ERR_NOT_FOUND no lines,
+                                       or the kept failure (SA1_ERR_BAD_HASH, SA1_ERR_BAD_FORMAT) */
+    uint32_t   lines;               /* the cutscene's lines a language (the catalogue's count, known before the load; 0: none) */
+    uint32_t   dropped[5];          /* per language (SA1_LINES_*; [0] unused): bytes no public table maps, dropped (once loaded) */
+    uint32_t   bytes;               /* held in memory for this cutscene's four languages (once loaded) */
+    char       why[96];             /* the kept failure in plain words (never a line of the game's text); "" otherwise */
+} sa1_emote_lines_info;
+/* Any thread: what is known of one cutscene's lines. SA1_OK with out filled (also for a cutscene with no lines or not loaded:
+ * out->status says which); SA1_ERR_INVALID_ARGUMENT (ctx or out NULL, out->struct_size smaller than its first two fields) */
+SA1_API sa1_status sa1_emote_lines_info_get(const sa1_context *ctx, uint32_t event, sa1_emote_lines_info *out);
+
+/* ---- SET host state: checkpoints and switches across re-made worlds (SA1_API_SET_HOST; 1.0.0-beta2, master R3 100-B; sadc
+ *      docs/research/gsa1_100_plan.md 3.3 with its Review R100.10, R100.12; build/research/plan100b2/r3/section.md 6.2) ---- */
+/*
+ * The game keeps two things beyond one object, which a host's re-made world (every respawn makes a new character) would lose:
+ *   the checkpoint store (the game's B_8C78C590): the stage, the clock, player 0's place and angles at the last O Save Point
+ *     touched; the game's restart puts the player back there through its restore 8C064EB2 (the place, the angles, the clock,
+ *     the rings to 0, the 120-step item bit of 8C07D5AA)
+ *   the switch flags (B_8C78C5B4[32]): which switch ids are on; O SWITCH sets them, O LINE RING / V and the armed rockets
+ *     read them
+ * The context keeps them for the host (SA1_API_SET_CATALOGUE's types 14-24); a world that holds records reports and takes
+ * them at its pair starts. A world with no records never reads or writes any of it (the strict reference replays are the
+ * proof).
+ *
+ * CHECKPOINTS. sa1_set_checkpoint_get: the store as the character's world left it at its last O Save Point touch. The touch
+ * is the record's 0x0004 rising (SA1_SET_EVENT_BROKEN of a SA1_OBJTYPE_O_SAVE_POINT record); the store is never reported from
+ * a write of its own (Big's mode machine and the emerald hunt write it too: R100.12). valid 0: no touch in this world since it
+ * was made. sa1_set_checkpoint_put: the store for the character's world (a world made later or re-made takes it at its first
+ * pair with records): at the world's next pair start LIB writes it into the world and runs the game's own restore 8C064EB2
+ * with player 0's taskwk place and angles, then the game's position history 8C07CEF2 for player 0, as the game's restart
+ * 8C04F8FA does. One put, one restore; a second put before it replaces the first. SA1_SET_CP_KEEP_RINGS (a host deviation,
+ * never used by the reference worlds): the rings the restore took are given back right after it. Lighting the checkpoint
+ * again in a re-made world is its record's state: sa1_set_state(record, SA1_SET_STATE_PRESENT | SA1_SET_STATE_USED)
+ * (SA1_API_SET_CATALOGUE): its object starts lit, as the game's does after a restart.
+ *
+ * SWITCHES. sa1_set_switch_get: bit n of *on_bits = switch id n is on in the character's world after its last pair;
+ * *changed_bits = the ids the world's own code changed since the last get (the get clears them). sa1_set_switch_put: the
+ * host's flags for every world of the context that holds records, and every one made later: at each world's next pair
+ * start every id whose bit differs there, and that the world did not change itself since its last get, is written through
+ * the game's own 8C067D64 (on or off with the "changed" bit, as a press of another switch of that id does: a timer switch of
+ * that id lights and runs its own time there). A change the world made itself wins until the host has read it, so a timer
+ * switch runs out in the world that pressed it and the host's next put takes the off to the others.
+ *
+ * Refusals: SA1_ERR_INVALID_ARGUMENT (NULL; struct_size below SA1_SET_CHECKPOINT_MIN_SIZE; a put with valid not 1, flags
+ * other than SA1_SET_CP_*, reserved not 0, stage above 65535, a clock past minute 99, second 59 or frame 59, a position not
+ * finite or beyond the records' bound); SA1_ERR_NOT_FOUND (no such character); SA1_ERR_UNSUPPORTED with the reason in
+ * sa1_last_error (no SET records in the context; a get from a world that has run no pair with records since it was made; a
+ * puppet; a put for a follower, whose world's player 0 is its leader's proxy (the checkpoint is the leader's); a build
+ * without chunk B's code: "B did not land in this build"); SA1_ERR_OUT_OF_MEMORY (the context's host state cannot be made);
+ * SA1_ERR_NOT_IMPLEMENTED (a build without the world core, SA1_NO_WORLD). Threading: as sa1_set_*, the thread that ticks
+ * the context's characters, between its ticks.
+ */
+#define SA1_API_SET_HOST 1
+
+#define SA1_SET_CP_KEEP_RINGS 0x1u          /* put: the rings the restore takes are given back (a host deviation) */
+
+typedef struct sa1_set_checkpoint {
+    uint32_t struct_size;
+    uint32_t valid;                         /* get: 1 = a touch was seen in this world; put: 1 */
+    uint32_t stage;                         /* the game's stage number at the store (the store's +0) */
+    uint8_t  minute, second, frame;         /* the clock at the store (+2..+4) */
+    uint8_t  reserved;                      /* 0 */
+    float    position[3];                   /* host space: player 0's place at the store (+0x0C), converted like a record's */
+    int32_t  angle[3];                      /* player 0's taskwk angles at the store (+0x18), the game's BAMS words */
+    uint32_t flags;                         /* put: SA1_SET_CP_*; get: 0 */
+    uint32_t record;                        /* get: the O Save Point record whose touch made the store; put: ignored */
+    uint32_t step;                          /* get: the world's step of that touch; put: ignored */
+} sa1_set_checkpoint;
+#define SA1_SET_CHECKPOINT_MIN_SIZE 44u     /* struct_size covers struct_size .. flags; record and step are read and written
+                                               when it covers them (a get copies min(struct_size, sizeof)) */
+
+/* the store of character id's world at its last O Save Point touch (valid 0: none since the world was made) */
+SA1_API sa1_status sa1_set_checkpoint_get(sa1_context *ctx, sa1_character_id id, sa1_set_checkpoint *out);
+/* the store and the game's restore for character id's world at its next pair start with records (see above) */
+SA1_API sa1_status sa1_set_checkpoint_put(sa1_context *ctx, sa1_character_id id, const sa1_set_checkpoint *in);
+/* the switch flags of character id's world after its last pair, and the ids it changed itself since the last get; either out
+ * may be NULL */
+SA1_API sa1_status sa1_set_switch_get(sa1_context *ctx, sa1_character_id id, uint32_t *on_bits, uint32_t *changed_bits);
+/* the host's switch flags (bit n = id n on) for every world of the context that holds records, at its next pair start */
+SA1_API sa1_status sa1_set_switch_put(sa1_context *ctx, uint32_t on_bits);
+
+/* ---- pose edits (SA1_API_POSE_EDIT 1; 1.0.0-beta2 lane b2-pose, posing mode's library half P1b; sadc docs/research/
+ *      gsa1_100_photo.md 4.14, 6.9, 8.1, 10 PE1-PE7 with the review's RY.8) ----------------------------------------------- */
+/*
+ * HOST DEVIATION D-P1, RENDER ONLY: the render output of a held character with joints turned by the host. Nothing is written into
+ * the world or any game structure; a reference world never calls these (no strict trace can move). The layer starts from what the
+ * character last drew (the last pair at alpha 1, the cutscene lift in it; a puppet or a hidden pair: the CPU pose), and while it is
+ * on, sa1_character_render (any alpha: not interpolated), sa1_character_mesh_lerp and sa1_character_geometry give the edited pose:
+ * every point of a turned node and of its descendants moved rigidly about the node's origin, then the body's own welds (types 1-3)
+ * again, so the skin between two parts follows both; effects, game objects, the blob shadow, fading copies, sprites and lines stay
+ * as drawn, and a point no turn reaches is the drawn output's bit for bit. A drawn model the body object does not hold (one the game
+ * swapped into its copy of the body or links in only around the draw, a piece its display draws on a node's frame after the body:
+ * E-102's head piece and aiming arm, the upgrades' parts) moves with the node it is drawn on or in the place of; a pair that drew
+ * nothing of the body (a spin ball) turns as one piece with the root, and other nodes' turns move nothing there (fix-b2-pose
+ * 2026-12-13; the begin's log line counts them). sa1_render.generation changes with every call that
+ * changes the layer. The layer is DROPPED by the character's next sa1_character_tick (whatever it returns), sa1_character_pose,
+ * the destruction of its world and of the character: the game's own output again (a host that wants the pose kept plays the
+ * pose written by sa1_character_pose_motion as an emote before the next tick: gsa1_100_photo.md 4.14.6).
+ * NODES are the body object's (Ninja's depth-first order: a parent before its children; at most SA1_POSE_EDIT_MAX_NODES): the
+ * drawn action's body, the General form's Super body, Sonic's body under a worn skin (Metal Sonic, Mecha Sonic: the figure's parts
+ * follow the nodes they follow in the game's draw, turning about the parts' own joints, also in a flown or remapped row). A custom
+ * skin from files (SA1_API_SKIN_FILE) is refused in this version (SA1_ERR_UNSUPPORTED, one reason line), as the question mark.
+ * A TURN is a unit quaternion (x, y, z, w) per node in the host axes of the picture posing began from, applied about the node's
+ * origin as drawn and then carried by its parent's turn: a parent's turn moves the child and its turn axis with it.
+ * MIRROR PAIRS from the bind pose: a node's partner is the node at the same depth within 0.5 units of its origin reflected through
+ * the body's middle plane (the plane that takes the right hand's attach point onto the left's; the feet's; else the model's x = 0
+ * or z = 0); on the plane a node is its own partner; mirror -1: none found (named in the begin's log line by count).
+ * Errors: SA1_ERR_NOT_FOUND no such character / a node out of range; SA1_ERR_INVALID_ARGUMENT a zero axis, a value that is not
+ * finite, frames outside 2..600, an sa1_pose_node stride (struct_size) below this header's struct or not a multiple of 4 (nothing
+ * written); SA1_ERR_UNSUPPORTED no layer begun, nothing drawn yet, a file skin, a node without a partner
+ * (sa1_character_pose_mirror). Game thread, between ticks; the pointers of sa1_character_render / _geometry stay valid until the
+ * next call that changes the layer, its end or the next tick.
+ */
+#define SA1_API_POSE_EDIT 1
+#define SA1_POSE_EDIT_MAX_NODES 128u            /* as the motion's part limit (gsa1_100_photo.md 6.4) */
+typedef struct sa1_pose_node {
+    uint32_t struct_size;                       /* out[0].struct_size set by the caller: the stride (0: this header's size; below
+                                                   it or not a multiple of 4: SA1_ERR_INVALID_ARGUMENT, nothing written) */
+    int32_t  parent;                            /* -1: the root */
+    int32_t  mirror;                            /* the partner node (itself on the middle plane; -1: none found) */
+    uint32_t flags;                             /* SA1_POSE_NODE_* */
+    float    origin[3];                         /* host space, after the edits */
+    float    turn[4];                           /* the host's turn on this node (x, y, z, w), unit; (0, 0, 0, 1) untouched */
+} sa1_pose_node;
+#define SA1_POSE_NODE_DRAWN  0x1u               /* its frame is a drawn model's (else the CPU pose's from its parent) */
+#define SA1_POSE_NODE_EDITED 0x2u               /* it holds a turn */
+#define SA1_POSE_NODE_SKIN   0x4u               /* its origin is a worn skin's part's */
+#define SA1_POSE_ALL 0xFFFFFFFFu
+/* Starts the layer from what the character last drew (a puppet: its last sa1_character_pose). A layer already on is kept as it is
+ * (SA1_OK). SA1_ERR_UNSUPPORTED: nothing drawn yet, a file skin, the question mark. One INFO log line: the nodes, how many have a
+ * drawn frame, the mirror pairs, how the drawn models were placed on the nodes ("(a ball)" for a pair that drew nothing of the
+ * body) */
+SA1_API sa1_status sa1_character_pose_begin(sa1_context *ctx, sa1_character_id id);
+/* Turns node `node` about its origin by `radians` about `axis` (host space, any length > 0; the right-hand rule), after the turn
+ * it holds; its descendants follow */
+SA1_API sa1_status sa1_character_pose_turn(sa1_context *ctx, sa1_character_id id, uint32_t node, const float axis[3], float radians);
+/* Sets a node's turn exactly (normalised; undo, redo, a saved session) / reads every node (SA1_ERR_BUFFER_TOO_SMALL: cap below
+ * *count, the first cap written) */
+SA1_API sa1_status sa1_character_pose_set(sa1_context *ctx, sa1_character_id id, uint32_t node, const float quat[4]);
+SA1_API sa1_status sa1_character_pose_nodes(const sa1_context *ctx, sa1_character_id id, sa1_pose_node *out, uint32_t cap,
+                                            uint32_t *count);
+/* node: its partner gets the reflected turn (the axis reflected through the middle plane, the angle reversed); SA1_POSE_ALL: the
+ * two sides swap (a node on the plane takes its own turn reflected) */
+SA1_API sa1_status sa1_character_pose_mirror(sa1_context *ctx, sa1_character_id id, uint32_t node);
+/* node SA1_POSE_ALL: every turn cleared */
+SA1_API sa1_status sa1_character_pose_reset(sa1_context *ctx, sa1_character_id id, uint32_t node);
+/* The pose as a version-2 .saanim (gsa1_100_photo.md 6.2, 6.9) of `frames` (2..600) into the caller's buffer: per node a rotation
+ * list of two keys (frame 0 and frames - 1: the node's local turn as drawn with the edit on it, in its own angle order, 65,536 to
+ * a turn), a position list only where it differs from the model's own by more than 0.001, scale lists (type 7) only where a
+ * scale does; DESC "G-SA1 pose, <kind>, <frames> frames", END; no LABL. SA1_ERR_BUFFER_TOO_SMALL with *len the size */
+SA1_API sa1_status sa1_character_pose_motion(sa1_context *ctx, sa1_character_id id, uint32_t frames, void *buf, size_t cap,
+                                             size_t *len);
+/* Ends the layer (none: SA1_OK): the game's output again */
+SA1_API sa1_status sa1_character_pose_end(sa1_context *ctx, sa1_character_id id);
 
 #ifdef __cplusplus
 }

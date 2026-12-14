@@ -44,6 +44,19 @@ uint32_t sk_file_base(uint32_t slot);
 #define SK_TREE_BALL    2u
 #define SK_TREE_HEAD    3u      /* the HEAD file, kept only for a BODY without a head mesh */
 #define SK_TREES        4u
+/* (added after the freeze; 1.0.0-beta2 lane b2-1c-lib, plan100b2/1c D-1c-5 / D-1c-6) the extra trees a file skin keeps from beta 1c (sk_file.xtree, have_xtree):
+   relocated into the slot's window after the beta 1b trees, each with its glow shells; SUPER_BODY with its own stitch tables (beta 1b2's rules). The HEAD file is
+   kept here always (the quills' original), besides SK_TREE_HEAD's copy for a BODY without a head mesh. A record of the 60 Hz frames names an extra tree as
+   SK_FR_XTREE(x) */
+#define SK_XT_SUPER_BODY 0u
+#define SK_XT_SUPER_BALL 1u
+#define SK_XT_AURA       2u
+#define SK_XT_RING       3u
+#define SK_XT_SHOE_R     4u
+#define SK_XT_SHOE_L     5u
+#define SK_XT_HEAD       6u
+#define SK_XTREES        7u
+#define SK_FR_XTREE(x)   ((int32_t)SK_TREES + (int32_t)(x))
 
 typedef struct sk_node {
     int32_t parent;             /* -1: the root */
@@ -135,6 +148,21 @@ typedef struct sk_view {
     const char *ident;
     double up[3];                   /* Sonic's up axis this pair (SA1 space; the drawn root's, else 0, 1, 0) */
     int32_t have_up;                /* 1: from the drawn root */
+    /* (members added after the freeze, at the end; 1.0.0-beta2 lane b2-1c-lib, plan100b2/1c D-1c-6) what beta 1c's hooks read; all valid for the call only.
+       sk_view_of fills them for every file skin; a hook may pass its own copy of the view (its own mtx / have table, glow_how, glow_rgb) to the functions at
+       the end of this header */
+    sa1_capture *cap;               /* the pair's capture, reads only (sa1_capture_read, sa1_capture_get_stats); NULL: none yet (the CPU pose before any pair) */
+    const uint32_t *live_model;     /* SA1K_NODES: the world's live model (physical) at each node of Sonic's body tree this pair (RM.1's walk), 0: none */
+    const uint8_t *super_node;      /* SA1K_NODES: 1: the node's matrix in mtx came from a model of the world's Super tree (0x0C909D2C) or the CPU pose of the
+                                       base's Super object (sk_file.super_obj) */
+    int32_t super_torso;            /* node 10 (the torso) was drawn from the Super tree this pair: a Super pair (gsa1_100_skins.md 3.12.4) */
+    int32_t super_ball;             /* the ball noted this pair (sk_fchar.ball_m, ball_ds) is the world's Super ball (0x0C90BD04), the skin keeping a SUPER_BALL */
+    int32_t super_gold;             /* sa1_capture_stats.super_gold of the pair: the golden Light Speed charge (the General look with SA1_SUPOPT_LSD_GOLD) */
+    uint32_t player;                /* the wearer's player number in its world (0: every wearer's world has its character as player 0) */
+    const double (*glow_m)[12];     /* glow_n entries: the matrix of each game aura pass's first draw this pair (D16: E_p = m_p(n) * m_0(n)^-1), SA1 space */
+    const uint32_t *glow_model;     /* glow_n entries: that draw's model (physical), 0: none */
+    uint32_t glow_how;              /* SK_GLOW_* for the shells and the aura file's passes (D-1c-4); sk_view_of: 0 (beta 1b2's colours) */
+    const double *glow_rgb;         /* 3 values 0..1 in place of the skin's glow_rgb (a Super pair's super_glow, the owner's answer 52); NULL: the skin's */
 } sk_view;
 
 /* THE HOOKS BETA 1C FILLS (1.0.0-beta1c, lanes r1c-super and r1c-parts; gsa1_100_skins.md 3.12, 3.15). Every member is NULL in beta 1b (sk_file_hooks_none):
@@ -187,6 +215,19 @@ typedef struct sk_file {
     uint32_t wearers;                       /* characters, followers and Character Select slots wearing it (sa1_skin_release) */
     /* (members added after the freeze, at the end) the texture numbers the drawn parts use, per set (sa1k_pics_need.used without the HUD bit), for a re-make */
     uint8_t pic_used[SA1_SKIN_SETS][32];
+    /* (members added after the freeze, at the end; 1.0.0-beta2 lane b2-1c-lib, plan100b2/1c D-1c-5 / D-1c-6) the extra trees (SK_XT_*; none kept when they would
+       pass the window: xtrees_dropped, the skin wearable and never Super), the two lanes' load answers, the base's Super parts from the charset */
+    sk_tree xtree[SK_XTREES];
+    int32_t have_xtree[SK_XTREES];
+    struct sk_super *sx;            /* b2-1c-super's load answer (sa1_skin_super.h), NULL: none */
+    struct sk_parts *px;            /* b2-1c-parts' load answer (sa1_skin_parts.h), NULL: none */
+    int32_t super_obj;              /* the base's Super body object (charset index; the world's tree at 0x0C909D2C), -1: not loaded (no SA1_LOAD_SUPER_FORMS) */
+    int32_t super_ball_obj;         /* the base's Super ball object (0x0C90BD04), -1: none */
+    uint32_t super_ball_model;      /* its model (physical), 0: none */
+    uint32_t upgrades;              /* sa1_skin_file_desc.upgrades as handed (SA1_SKIN_UPGRADES_*) */
+    double super_glow_rgb[3];       /* the owner's answer 52 (skin.ini super_glow, sa1_skin_file_desc.super_glow_rgb), 0..1: the glow while Super */
+    int32_t have_super_glow;        /* 1: handed (a value above 0); 0: the Super form's own glow (the default) */
+    uint32_t xtrees_dropped;        /* 1: D-1c-5's extra trees would have passed the slot's window: none kept (one line) */
 } sk_file;
 
 /* (added after the freeze, 1.0.0-beta1b2 lane jit-plant, repaired by fix-plant; sadc docs/research/gsa1_100_jitter.md 4.2 with its Review R.3 HIGH 1-2 and the owner's
@@ -350,6 +391,14 @@ typedef struct sk_fchar {
     int32_t ball_last;                      /* 1: the last append drew the ball and not the body (the body's next pair goes on from ball_s) */
     /* (b1b2-finish) a skin without its own BALL: the world drew the base's own ball this pair (sa1k_note_ball), and the last append drew none of the skin while it did */
     int32_t base_ball, base_ball_last;
+    /* (members added after the freeze, at the end; 1.0.0-beta2 lane b2-1c-lib, plan100b2/1c D-1c-6) the two lanes' per-wearer state; the Super pair's marks; the
+       60 Hz record of an extra tree (fr_tree SK_FR_XTREE(x): its parts' first vertices) */
+    struct sk_super_char *sxc;      /* b2-1c-super's (sa1_skin_super.h), NULL: none */
+    struct sk_parts_char *pxc;      /* b2-1c-parts' (sa1_skin_parts.h), NULL: none */
+    int32_t super_last;             /* 1: the last append was a Super pair (sa1k_trail_on answers 0 from it: D-1c-4) */
+    int32_t super_ball_have;        /* the ball noted this pair (ball_m, ball_ds) is the world's Super ball */
+    uint32_t fr_xv0[2][256];
+    int32_t aura_drew;              /* the aura hook drew this append's aura passes (then no shell of the HEAD file either) */
 } sk_fchar;
 
 /* ---- the load (sa1_skin_file.c) ---- */
@@ -395,5 +444,42 @@ const sk_file *sa1k_test_file_of(const sa1_context *ctx, const char *id);
 /* the last pair's draw matrices of the tree drawn (the plant left out): D[i] per file node (SA1 space); returns the tree (SK_TREE_*), -1: nothing drawn */
 int32_t sa1k_test_file_pose(sa1_context *ctx, const sa1k_char *sc, double (*D)[12], uint32_t max_nodes);
 int32_t sk_file_test_pose(sa1_context *ctx, const sk_file *f, sk_fchar *fc, const sk_view *v, const sa1_charset *cs, double (*D)[12], uint32_t max_nodes);
+
+/* ==== 1.0.0-beta2: beta 1c's part (lane b2-1c-lib; sadc docs/research/gsa1_100_b2.md 4.3, build/research/plan100b2/1c/section.md D-1c-4 .. D-1c-6, gsa1_100_skins.md
+ * 3.12, 3.15). New functions only (sa1_skin_file.c). b2-1c-super (sa1_skin_super.c) and b2-1c-parts (sa1_skin_parts.c) draw their pairs and pieces through these, so a
+ * Super body, an aura file or a piece is posed, planted, stitched, shelled and coloured exactly as the BODY is. Each runs on the wearer's thread inside its append (the
+ * hooks' calls); fc's scratch (sc_r, sc_known, sc_d, sc_dp, sc_drawn, sc_v0, sc_gv0, scratch) is theirs for the call: in a Super pair (the super_pair hook answered
+ * nonzero) sk_file_append poses nothing of its own. The hooks may write fc->frame's beta 1c fields (upg_own_drawn, upg_game_drawn, upg_plain, aura_parts,
+ * quills_*); sk_file_append clears fc->frame at the top of each append and sets super_pair itself. ==== */
+#define SK_GLOW_GAME 1u     /* sk_view.glow_how: the passes' own colours, whatever the skin's glow_rgb or v->glow_rgb say (a Super pair without super_glow) */
+#define SK_GLOW_GOLD 2u     /* ... then the capture's golden T2 (cap_gold_complement, sa1_capture.c) on the shells' corner colours (v->super_gold) */
+/* the pose (3.5) of file tree t on base tree bi (SK_BT_*) from v's matrices (a hook's own copy of the view: b2-1c-super's Sonic-equivalent Super matrices; the
+   Super body has Sonic's parent list, so its tree is posed against SK_BT_BODY). D: per node of t (SK_FILE_NODES_MAX rows; fc->sc_d may be passed). 0: nothing to
+   draw (the anchor not drawn this pair, or t past SK_FILE_NODES_MAX nodes). Uses fc->sc_r / sc_known and D12's last pose of tree bi */
+int sk_file_pose(sa1_context *ctx, const sk_file *f, sk_fchar *fc, const sk_tree *t, uint32_t bi, const sk_view *v, const sa1_charset *cs, double (*D)[12]);
+/* the least of up . (W p) over charset object `object`'s models at v's matrices (node i at v->mtx[i]; the welds' destinations left out as sk_low_live does); object -1:
+   base tree bi's own (the BODY's rule). 1e30: no model drawn */
+double sk_file_low_live(const sk_file *f, uint32_t bi, int32_t object, const sk_view *v, const sa1_charset *cs);
+/* D9 on D (the BODY's rule, sk_file_append's): T = live_low - the lowest point of t at D as the stitch draws it; floor 1: SA1_SKIN_ANIM_PLANT_FLOOR's floor rule may
+   lower T in Sonic's rows on his feet (a Super pair in rows 130-134: 0); tree_id the tree drawn (SK_TREE_*, SK_FR_XTREE(x)): a change of it is D9's soft event (the
+   Super switch). Moves every row of D along v->up, sets fc->last_shift / last_target / pl_cw and fc->frame.plant_*. Returns 1 when a shift was applied (NO_PLANT, no
+   live_low or no point: 0, the follower cleared) */
+int sk_file_plant(const sk_file *f, sk_fchar *fc, const sk_tree *t, int32_t tree_id, const sk_view *v, double live_low, int floor, double (*D)[12]);
+/* the parts of t at D into b as sk_file_append draws the BODY's (sk_emit_tree): [RS2.12] left out when not finite, stitched (D13), the quills hook at node 22 of
+   SK_TREE_BODY only, then the shells (D6) or the aura hook in the game's passes. set: SA1_SKIN_SET_BASE or _SUPER (the pictures); tree_id: the 60 Hz frames' record
+   (fc->fr_tree of this append); shown: the upgrades hook's (NULL: none) */
+sa1_status sk_file_emit(sa1_context *ctx, const sk_file *f, sk_fchar *fc, const sk_tree *t, int32_t tree_id, const double (*D)[12], const sk_view *v,
+                        const sa1_draw_state *ds, uint32_t set, const uint8_t *shown, sa1_meshbuf *b);
+/* one part p of t at m into b (sk_emit_part): snap_pts / snap_nrm its points and normals (NULL: the model's); glow 1: a shell (untextured, SA1_NODE_SKIN_GLOW;
+   no gold here: sk_file_glow_gold); *v0 its first vertex (SK_STITCH_NOT_DRAWN: none); *tris += its triangles (tris NULL: not counted) */
+sa1_status sk_file_emit_part(sa1_context *ctx, const sk_file *f, const sk_tree *t, uint32_t p, const double m[12], const sa1_draw_state *ds, uint32_t set,
+                             sa1_meshbuf *b, const uint8_t *snap_pts, const uint8_t *snap_nrm, int glow, uint32_t *v0, uint32_t *tris);
+/* the draw state of a shell (or an aura file part) in the game's aura pass `pass` (D6: v->glow_rgb, else the skin's glow_rgb, remapped from the pass's colours;
+   SK_GLOW_GAME, GLOW_GAME or no colour: the pass's own); the gold T2 on b's triangles [t0, t1) when v->glow_how has SK_GLOW_GOLD (else nothing) */
+void sk_file_glow_state(const sk_file *f, const sk_view *v, uint32_t pass, sa1_draw_state *gs);
+void sk_file_glow_gold(const sk_view *v, sa1_meshbuf *b, uint32_t t0, uint32_t t1);
+/* [RS2.12] 1: the np points at m are all finite and within 1e6 units; a part, shell, head or ball left out of the pair: counted, one line a wearer */
+int sk_file_pts_ok(const double m[12], const uint8_t *pts, uint32_t np);
+void sk_file_left_out(sa1_context *ctx, sk_fchar *fc, const sk_view *v, uint32_t n);
 
 #endif /* SA1_SKIN_FILE_H */

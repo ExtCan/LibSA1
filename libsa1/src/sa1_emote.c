@@ -21,6 +21,7 @@
 #include "sa1_api_world.h"
 #include "sa1_emote.h"
 #include "sa1_emote_ev.h"           /* round 100-EV: the cutscene animations (SA1_EMOTE_EVENT) */
+#include "sa1_motion.h"             /* libsa1 0.7: the loaded motions (SA1_EMOTE_MOTION) */
 
 #include <stdio.h>
 #include <string.h>
@@ -293,7 +294,8 @@ sa1_status sa1_character_emote(sa1_context *ctx, sa1_character_id id, const sa1_
     if (kind < 0) {
         return sa1_fail(ctx, SA1_ERR_NOT_FOUND, "sa1_character_emote: no character %d", (int)id);
     }
-    if (kind == SA1_CHAR_EGGMAN || kind == SA1_CHAR_TIKAL) {
+    if ((kind == SA1_CHAR_EGGMAN || kind == SA1_CHAR_TIKAL) && !SA1EM_EGGTIK_OPEN) {
+        /* libsa1 0.7, step E (emotes_ev.md 16.2.3 step 3): lifted behind SA1EM_EGGTIK_BUILT, set once L7 passes */
         return sa1_fail(ctx, SA1_ERR_UNSUPPORTED, "%s has no emote list", sa1em_who(kind, 0));
     }
 #if defined(SA1_NO_WORLD)
@@ -400,6 +402,203 @@ sa1_status sa1_character_emote(sa1_context *ctx, sa1_character_id id, const sa1_
 #endif
 }
 
+#if defined(SA1_API_EMOTE_EX)
+/* ---- libsa1 0.7: the longer queue (include/libsa1.h "the longer queue", SA1_API_EMOTE_EX; lane b2-p1) -------------------------
+ * The same order as sa1_character_emote (the syntax, the character, step E's gate, the world, the steps against the world's
+ * (kind, form) and its catalogue, the gameplay check, the latch); a MOTION step's motion must be loaded (src/sa1_motion.c) and
+ * have the body's parts; SA1_EMOTE_APPEND needs an emote that plays (else "nothing plays"). The world side copies the EVENT and
+ * MOTION steps into its animation block (sa1em_world_latch_ex). */
+typedef char sa1em_ex_check[(SA1_EMOTE_EX_MAX == SA1EM_MAX_STEPS && SA1_EMOTE_MOTION == SA1EM_SRC_MOTION &&
+                             SA1_EMOTE_APPEND == SA1EM_APPEND && (SA1_EMOTE_APPEND & SA1EM_KNOWN_FLAGS) == 0u)
+                                ? 1
+                                : -1];
+
+static sa1_status sa1em_ex_syntax(sa1_context *ctx, const sa1_emote_ex *e, sa1em_req *r)
+{
+    uint32_t i;
+    if (e == NULL || e->struct_size < sizeof(sa1_emote_ex)) {
+        return sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "sa1_character_emote_ex: emote NULL or struct_size %u < %u",
+                        e != NULL ? (unsigned)e->struct_size : 0u, (unsigned)sizeof(sa1_emote_ex));
+    }
+    if (e->count < 1u || e->count > SA1_EMOTE_EX_MAX || e->steps == NULL) {
+        return sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "sa1_character_emote_ex: count %u (1..%u) or steps NULL", (unsigned)e->count,
+                        (unsigned)SA1_EMOTE_EX_MAX);
+    }
+    if (e->flags & ~(SA1EM_KNOWN_FLAGS | SA1_EMOTE_APPEND)) {
+        return sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "sa1_character_emote_ex: unknown flags 0x%X",
+                        (unsigned)(e->flags & ~(SA1EM_KNOWN_FLAGS | SA1_EMOTE_APPEND)));
+    }
+    if (e->link < -1 || e->link > 120) {
+        return sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "sa1_character_emote_ex: link %d (-1 = 8, 0..120)", (int)e->link);
+    }
+    if (!(e->motion_fps == 0.0f || (e->motion_fps >= 1.0f && e->motion_fps <= 240.0f))) {
+        return sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "sa1_character_emote_ex: motion_fps %g (0 = 60, or 1..240)",
+                        (double)e->motion_fps);
+    }
+    memset(r, 0, sizeof *r);
+    r->count = e->count;
+    r->link = e->link;
+    r->flags = e->flags;
+    r->motion_fps = e->motion_fps > 0.0f ? e->motion_fps : 60.0f;
+    for (i = 0; i < e->count; i++) {
+        const sa1_emote_step *s = &e->steps[i];
+        if (s->source > SA1_EMOTE_MOTION) {
+            return sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "sa1_character_emote_ex: step %u: source %u", (unsigned)i,
+                            (unsigned)s->source);
+        }
+        if (s->play < SA1_EMOTE_PLAY_DEFAULT || s->play > SA1_EMOTE_PLAY_LOOP) {
+            return sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "sa1_character_emote_ex: step %u: play %d", (unsigned)i, (int)s->play);
+        }
+        if (s->play == SA1_EMOTE_PLAY_LOOP && i + 1u != e->count) {
+            return sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "sa1_character_emote_ex: step %u loops: only the last step may",
+                            (unsigned)i);
+        }
+        if (!(s->speed == 0.0f || (s->speed >= 1.0f / 64.0f && s->speed <= 16.0f))) {
+            return sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "sa1_character_emote_ex: step %u: speed %g (0 = 1, or 1/64..16)",
+                            (unsigned)i, (double)s->speed);
+        }
+        if (s->link < -1 || s->link > 120) {
+            return sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "sa1_character_emote_ex: step %u: link %d (-1 = the list's, 0..120)",
+                            (unsigned)i, (int)s->link);
+        }
+        r->s[i].source = s->source;
+        r->s[i].index = s->index;
+        r->s[i].play = s->play;
+        r->s[i].speed = s->speed;
+        r->s[i].link = s->link;
+    }
+    return SA1_OK;
+}
+
+sa1_status sa1_character_emote_ex(sa1_context *ctx, sa1_character_id id, const sa1_emote_ex *e)
+{
+    sa1em_req r;
+    sa1_status st;
+    int32_t kind;
+    int append;
+    if (ctx == NULL) {
+        return SA1_ERR_INVALID_ARGUMENT;
+    }
+    if (SA1EM_FOL_GATED && sa1w_character_is_follower(ctx, id)) {
+        return sa1_refuse(ctx, SA1_ERR_UNSUPPORTED, SA1_LOG_DEBUG, "followers do not take emotes, faces or orders (0.9.8)");
+    }
+    st = sa1em_ex_syntax(ctx, e, &r);
+    if (st != SA1_OK) {
+        return st;
+    }
+    append = (r.flags & SA1_EMOTE_APPEND) != 0u;
+    if ((r.flags & SA1_EMOTE_IN_AIR) && sa1w_character_is_follower(ctx, id)) {
+        return sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "sa1_character_emote_ex: SA1_EMOTE_IN_AIR is not for a follower");
+    }
+    kind = sa1em_kind_of(ctx, id);
+    if (kind < 0) {
+        return sa1_fail(ctx, SA1_ERR_NOT_FOUND, "sa1_character_emote_ex: no character %d", (int)id);
+    }
+    if ((kind == SA1_CHAR_EGGMAN || kind == SA1_CHAR_TIKAL) && !SA1EM_EGGTIK_OPEN) {
+        return sa1_fail(ctx, SA1_ERR_UNSUPPORTED, "%s has no emote list", sa1em_who(kind, 0));     /* step E's gate */
+    }
+#if defined(SA1_NO_WORLD)
+    (void)append;
+    return sa1_fail(ctx, SA1_ERR_NOT_IMPLEMENTED, "this libsa1 build has no world core (SA1_NO_WORLD): no emotes");
+#else
+    {
+        struct sa1g_world *w = NULL;
+        uint32_t form = SA1_EMOTE_FORM_NORMAL, i, bytes = 0;
+        const sa1em_list *l;
+        const sa1mo_motion *mots[SA1EM_MAX_STEPS];
+        const sa1em_motion_block *evs[SA1EM_MAX_STEPS];
+        sa1em_mstep mst[SA1EM_MAX_STEPS];
+        char why[SA1EM_WHY_MAX];
+        sa1mo_sweep(ctx);
+        st = sa1w_character_world_ensure(ctx, id, &w);
+        if (SA1_FAILED(st) || w == NULL) {
+            return SA1_FAILED(st) ? st : SA1_ERR_NOT_LOADED;
+        }
+        sa1em_flush_note(ctx, w);
+        sa1em_world_form(w, &kind, &form);
+        l = sa1em_list_of(kind, form);
+        memset((void *)mots, 0, sizeof mots);
+        memset((void *)evs, 0, sizeof evs);
+        memset(mst, 0, sizeof mst);
+        for (i = 0; i < r.count; i++) {
+            const sa1em_step *it = &r.s[i];
+            sa1_emote_item item;
+            char nm[64];
+            item.source = it->source;
+            item.index = it->index;
+            item.play = it->play;
+            item.speed = it->speed;
+            if (it->source == SA1_EMOTE_MOTION) {
+                const sa1mo_motion *m = sa1mo_find(ctx, it->index);
+                char fw[160];
+                if (m == NULL) {
+                    /* never loaded, or freed (sa1_motion_free: the id is gone for every call at once, "host motions") */
+                    return sa1_fail(ctx, SA1_ERR_NOT_FOUND, "step %u: animation file %u is not loaded", (unsigned)i,
+                                    (unsigned)it->index);
+                }
+                st = sa1mo_fit(ctx, m, kind, NULL, fw, sizeof fw);
+                if (st != SA1_OK) {
+                    return sa1_fail(ctx, st == SA1_ERR_NOT_LOADED ? st : SA1_ERR_INVALID_ARGUMENT, "step %u: %s", (unsigned)i, fw);
+                }
+                mots[i] = m;
+                mst[i].parts = m->parts;
+                mst[i].frames = m->frames;
+                bytes += m->copy_bytes;
+                continue;
+            }
+            if (it->source == SA1_EMOTE_EVENT) {
+                const sa1ev_list *v = l != NULL ? sa1em_events_of(kind, form) : NULL;
+                const sa1em_motion_block *b;
+                sa1_status bs;
+                if (v == NULL || it->index >= v->count) {
+                    sa1em_name(kind, form, &item, nm, sizeof nm);
+                    return sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "%s is not available for %s", nm, sa1em_who(kind, form));
+                }
+                b = sa1ev_block(ctx, kind, it->index, &bs, why, sizeof why);
+                if (b == NULL) {
+                    if (bs == SA1_ERR_NOT_LOADED) {
+                        return sa1_refuse(ctx, SA1_ERR_NOT_LOADED, SA1_LOG_DEBUG, "the cutscene animation %s is not loaded yet",
+                                          v->e[it->index].name);
+                    }
+                    return sa1_fail(ctx, bs, "%s", why[0] ? why : "the cutscene animation cannot be read");
+                }
+                evs[i] = b;
+                continue;
+            }
+            if (sa1em_find(l, it->source, it->index, NULL) == NULL) {
+                sa1em_name(kind, form, &item, nm, sizeof nm);
+                return sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "%s is not available for %s", nm, sa1em_who(kind, form));
+            }
+        }
+        if (bytes > SA1MO_WORLD_BUDGET) {
+            return sa1_refuse(ctx, SA1_ERR_LIMIT, SA1_LOG_WARN, "the emote is too long");
+        }
+        if (append && !sa1em_world_playing(w)) {
+            return sa1_refuse(ctx, SA1_ERR_UNSUPPORTED, SA1_LOG_DEBUG, "nothing plays");
+        }
+        st = sa1em_world_check_req(w, &r, mst, append, why, sizeof why);
+        if (SA1_FAILED(st)) {
+            if (st == SA1_ERR_UNSUPPORTED) {
+                return sa1_refuse(ctx, st, SA1_LOG_DEBUG, "%s", why[0] ? why : "busy");
+            }
+            if (st == SA1_ERR_LIMIT) {
+                return sa1_refuse(ctx, st, SA1_LOG_WARN, "%s", why[0] ? why : "busy");
+            }
+            return sa1_fail(ctx, st, "%s", why[0] ? why : "busy");
+        }
+        st = sa1em_world_latch_ex(ctx, w, &r, st == SA1_PARTIAL, append, mots, evs);
+        if (st == SA1_ERR_LIMIT) {
+            return sa1_refuse(ctx, st, SA1_LOG_WARN, "the emote is too long");
+        }
+        if (st != SA1_OK) {
+            return sa1_fail(ctx, st, "sa1_character_emote_ex: no room for the emote's state or its animation block in the world");
+        }
+        return SA1_OK;
+    }
+#endif
+}
+#endif /* SA1_API_EMOTE_EX */
+
 sa1_status sa1_character_emote_stop(sa1_context *ctx, sa1_character_id id, uint32_t how)
 {
     int32_t kind;
@@ -416,8 +615,8 @@ sa1_status sa1_character_emote_stop(sa1_context *ctx, sa1_character_id id, uint3
     if (kind < 0) {
         return sa1_fail(ctx, SA1_ERR_NOT_FOUND, "sa1_character_emote_stop: no character %d", (int)id);
     }
-    if (kind == SA1_CHAR_EGGMAN || kind == SA1_CHAR_TIKAL) {
-        return sa1_fail(ctx, SA1_ERR_UNSUPPORTED, "%s has no emote list", sa1em_who(kind, 0));
+    if ((kind == SA1_CHAR_EGGMAN || kind == SA1_CHAR_TIKAL) && !SA1EM_EGGTIK_OPEN) {
+        return sa1_fail(ctx, SA1_ERR_UNSUPPORTED, "%s has no emote list", sa1em_who(kind, 0));  /* step E's gate (above) */
     }
 #if defined(SA1_NO_WORLD)
     return sa1_fail(ctx, SA1_ERR_NOT_IMPLEMENTED, "this libsa1 build has no world core (SA1_NO_WORLD): no emotes");

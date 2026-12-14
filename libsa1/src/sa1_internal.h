@@ -560,6 +560,12 @@ struct sa1_context {
     /* round 100-EV (SA1_API_EMOTE_EVENT; src/sa1_emote_ev.c): the cutscene animations' cache and the lift option, zero until
        the first load or option, freed with the disc */
     struct sa1ev_state *emote_ev;
+    /* 1.0.0-beta2 (SA1_API_EMOTE_LINES; src/sa1_emote_lines.c, lane b2-ev2-lib): the cutscene lines' cache, zero until the
+       first load, freed with the disc */
+    struct sa1el_state *emote_lines;
+    /* libsa1 0.7 (SA1_API_MOTION; src/sa1_motion.c): the loaded motions (host animation files), zero until the first load or
+       animation block, freed with the disc */
+    struct sa1mo_state *motion;
 };
 
 void sa1_charset_free(sa1_context *ctx, sa1_charset *cs);
@@ -572,5 +578,10 @@ void sa1_from_host_point(const sa1_context *ctx, const float in[3], float out[3]
 void sa1_from_host_dir(const sa1_context *ctx, const float in[3], float out[3]);
 /* Copies min(sizes) bytes of a library-filled output struct that starts with struct_size. */
 void sa1_copy_out(void *dst, const void *src, size_t src_size);
+
+/* 1.0.0-beta2 (src/sa1_emote_lines.c, lane b2-ev2-lib): sa1_context.emote_lines is there; its cache is freed with the disc
+   (sa1_unload_disc, beside sa1ev_free) */
+#define SA1_CTX_EMOTE_LINES 1
+void sa1el_free(sa1_context *ctx);
 
 #endif /* SA1_INTERNAL_H */

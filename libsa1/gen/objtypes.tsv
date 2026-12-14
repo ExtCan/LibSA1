@@ -2,10 +2,42 @@
 # gsa1_090_rings.md 4.1). Numbers and names only (no game data). The ids are libsa1's own and stable: they are NOT a stage's
 # object-list index (RING is index 0 everywhere, O_GRING 21 / 1 / 104 ..., O_ITEMBOX 13 / 15 / 27 ...); 1.0's generator must
 # keep them. src/sa1_set.c holds the same table (tests/set_test.c compares the two).
+# 1.0.0-beta2: the catalogue 1.0 (SA1_API_SET_CATALOGUE; sadc docs/research/gsa1_100_set.md 11.1, frozen): rows 5..28 and the
+# columns after budget. Ids are never renumbered or reused; the next is 29 (the host's own SET-file types are 1000-1002, never
+# a row here).
 # columns: id, list name, exec, im, level, attribute, range (0 = the spawner 8C091380's 400-unit default), class, model,
-# rotation order (none / y / zxy: the njRotate order of the type's code), states, budget
-#id	name	exec	im	level	attr	range	class	model	rotation	states	budget
-1	RING	8C0869E8	2	3	0	0	CONSUMABLE	8C1A2204	y	PRESENT	ring:1
-2	O GRING	8C087B80	2	3	0	0	CONSUMABLE	8C1A2204	zxy	PRESENT+USERBITS	ring:line scl.x+1, circle scl.x
-3	O ITEMBOX	8C05D10C	2	3	0	0	CONSUMABLE	8C1AC96C	none	PRESENT+BROKEN	box:1
-4	O ItemBoxAir	8C05D9F6	15	3	0	0	CONSUMABLE	8C1B87BC	zxy	PRESENT	box:1
+# rotation order (none / y / zxy: the njRotate order of the type's code), states, budget (ring / box / other / none: its
+# units), lib (1: libsa1 runs the type in this build when its code is in; 0: the number only), raw (the raw-word axes and
+# libsa1's largest word: x:31; - none), scl (game: the SET entry's scl as given; point: an absolute host point), mirror (1:
+# also in follower worlds), range_kind (set: follows sa1_set_config.range; fixed: its own list entry), limits (libsa1's bounds
+# of params that can fault or hang: pN=lo..hi, i an integer; - none beyond +-1e6), heap (bytes of the game heap a live record
+# takes: set 11.1 RS.1), land (moving-land pool entries: RS.2), execs (the execs its tasks run with: the capture's objects)
+#id	name	exec	im	level	attr	range	class	model	rotation	states	budget	lib	raw	scl	mirror	range_kind	limits	heap	land	execs
+1	RING	8C0869E8	2	3	0	0	CONSUMABLE	8C1A2204	y	PRESENT	ring:1	1	-	game	1	set	-	200	0	8C0869E8
+2	O GRING	8C087B80	2	3	0	0	CONSUMABLE	8C1A2204	zxy	PRESENT+USERBITS	ring:line scl.x+1, circle scl.x	1	-	game	1	set	p0=0..15i,p1=-1000..1000,p2=0..1i	200/ring	0	8C087B80
+3	O ITEMBOX	8C05D10C	2	3	0	0	CONSUMABLE	8C1AC96C	none	PRESENT+BROKEN	box:1	1	-	game	1	set	p0=0..8i	200	0	8C05D10C
+4	O ItemBoxAir	8C05D9F6	15	3	0	0	CONSUMABLE	8C1B87BC	zxy	PRESENT	box:1	1	-	game	1	set	p0=0..8i	200	0	8C05D9F6
+5	C CUBE	8C02DF20	2	2	0	0	STATIC	0	zxy	PRESENT	other:1	1	-	game	1	set	-	200	0	8C02DF20
+6	C CYLINDER	8C02DE86	2	2	0	0	STATIC	0	zxy	PRESENT	other:1	1	-	game	1	set	-	200	0	8C02DE86
+7	C SPHERE	8C02DE20	2	2	0	0	STATIC	0	zxy	PRESENT	other:1	1	-	game	1	set	-	200	0	8C02DE20
+8	WALL	8C02DF86	2	3	0	0	STATIC	0	zxy	PRESENT	other:1	1	-	game	1	set	-	200	0	8C02DF86
+9	SPRING	8C065800	2	2	0	0	STATIC	0	zxy	PRESENT	other:1	1	-	game	1	set	-	200	0	8C065800
+10	SPRINGB	8C065EE4	2	2	0	0	STATIC	0	zxy	PRESENT	other:1	1	-	game	1	set	-	200	0	8C065EE4
+11	O SPRING H	8C067E40	2	3	0	0	STATIC	0	zxy	PRESENT	other:1	1	-	game	1	set	-	200	0	8C067E40,8C067EFC
+12	O AXPNL	8C059B48	3	3	0	0	STATIC	0	zxy	PRESENT	other:1	1	-	game	1	set	-	200	0	8C059B48
+13	O JPanel	8C05EB76	2	2	2	0	STATIC	0	zxy	PRESENT	other:1	1	-	game	0	fixed	-	200	0	8C05EB76,8C05ECBE,8C05EFBA,8C05EFA0
+14	O Save Point	8C064F40	15	3	0	0	PERSONAL	0	zxy	PRESENT+BROKEN	other:1	1	-	game	0	set	-	640	0	8C064F40
+15	O SWITCH	8C067480	6	3	0	0	TOGGLE	0	zxy	PRESENT	box:1	1	-	game	0	set	p0=0..4i,p1=0..31i	880	1	8C067480
+16	O LINE RING	8C061C40	3	3	0	0	CONSUMABLE	0	y	PRESENT	ring:(Uint16)(len/step)+1, at most 30	1	x:31	game	0	set	-	200/ring	0	8C061C40,8C061C66
+17	O LINE RING V	8C062020	3	3	0	0	CONSUMABLE	0	y	PRESENT	ring:arc and rest, at most 30	1	x:31	game	0	set	-	200/ring	0	8C062020,8C062046
+18	O TOGE	8C0682A0	2	3	0	0	STATIC	0	y	PRESENT	other:max(1,nx*nz/8)	1	x:65535	game	1	set	p0=0..16i,p2=0..16i	256	0	8C0682A0,8C0683C0
+19	O IRONB	8C05BD00	6	3	0	0	STATIC	0	zxy	PRESENT	other:4	1	y:65535	game	0	set	-	3488+416*arm	1	8C05BD00,8C05BF42
+20	O FeBJG	8C05C8B2	2	3	0	0	STATIC	0	zxy	PRESENT	other:1	1	z:65535	game	1	set	-	200	0	8C05C8B2,8C05C9CA,8C05CDDC
+21	Rocket H	8C063100	14	2	0	0	STATIC	0	y	PRESENT	other:1	1	-	point	0	set	-	200	1	8C063100,8C063ABC,8C063B72,8C063B82,8C063B92,8C063BEA,8C063CA0,8C063CEA
+22	Rocket V	8C063360	14	2	0	0	STATIC	0	y	PRESENT	other:1	1	-	point	0	set	-	200	1	8C063360,8C063ABC,8C063B72,8C063B82,8C063B92,8C063C66,8C063CA6,8C063CEA
+23	Rocket HS	8C063220	14	2	0	0	STATIC	0	y	PRESENT	other:1	1	x:15	point	0	set	-	200	1	8C063220,8C063ABC,8C063B72,8C063B82,8C063B92,8C063BEA,8C063CA0,8C063CEA
+24	Rocket VS	8C063480	14	2	0	0	STATIC	0	y	PRESENT	other:1	1	x:15	point	0	set	-	200	1	8C063480,8C063ABC,8C063B72,8C063B82,8C063B92,8C063C66,8C063CA6,8C063CEA
+25	O RELEASE	8C062640	2	3	0	0	PERSONAL	0	y	PRESENT	other:1	0	-	game	0	set	-	624	0	8C062640
+26	O BALOON	8C059E20	2	3	0	0	PERSONAL	0	y	PRESENT	other:1	0	-	game	0	set	-	200	0	8C059E20
+27	O EME P	8C05B6C0	3	3	4	0	PERSONAL	0	y	PRESENT	none:0	0	xz:65535	game	0	fixed	-	200	0	8C05B6C0
+28	O KN HINT	8C061920	2	3	0	0	PERSONAL	0	y	PRESENT	other:1	0	-	game	0	set	-	200	0	8C061920

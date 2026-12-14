@@ -586,6 +586,40 @@ static double place_of(const double *a, const double *b)
     return sqrt((a[3] - b[3]) * (a[3] - b[3]) + (a[7] - b[7]) * (a[7] - b[7]) + (a[11] - b[11]) * (a[11] - b[11]));
 }
 
+/* 1.0.0-beta2 (b2-1c-lib): SF8's count over the first script with the upgrades shown: the triangles of Sonic's own models drawn on the skin (no effect, shadow or
+   object), and the pairs whose read-out says the game's pieces were drawn */
+static void sf8_count(const sa1_skin_desc *skin, uint32_t anim, uint32_t *own_tris, uint32_t *game_pairs)
+{
+    sa1_character_id id = 0;
+    int p;
+    *own_tris = *game_pairs = 0;
+    if (create(skin, &id) != SA1_OK || id == 0) {
+        return;
+    }
+    sa1_character_set_option(g_ctx, id, SA1_COPT_SKIN_ANIM, (int32_t)anim);
+    flags_on(id);
+    for (p = 0; p < 560; p++) {
+        float sy;
+        uint32_t b = script(p, &sy, id), i;
+        const sa1_render *r = NULL;
+        sa1_skin_frame_info fi;
+        tick(id, sy, b);
+        sa1_character_render(g_ctx, id, 1.0f, &r);
+        for (i = 0; r != NULL && r->draws != NULL && i < r->num_draws; i++) {
+            const sa1_draw *dr = &r->draws[i];
+            if (dr->prim == SA1_PRIM_TRIANGLES && dr->archive >= 0 && dr->archive < (int32_t)SA1_ARCHIVE_SKIN && !(dr->flags & (SA1_DRAW_EFFECT | SA1_DRAW_SHADOW | SA1_DRAW_OBJECT))) {
+                *own_tris += dr->count;
+            }
+        }
+        memset(&fi, 0, sizeof fi);
+        fi.struct_size = sizeof fi;
+        if (sa1_character_skin_frame(g_ctx, id, &fi) == SA1_OK && fi.upg_game_drawn != 0u) {
+            (*game_pairs)++;
+        }
+    }
+    sa1_character_destroy(g_ctx, id);
+}
+
 static void test_sf2(void)
 {
     fskin s;
@@ -789,8 +823,18 @@ static void test_sf2(void)
           "units (D12 from the body's own last pose, gate 0.1)", landings, worst_land);
     CHECK(curled_cmp > 10 && worst_c_t < 1e-4 && worst_c_a < 0.001, "SF2 the CURLED file in the world's steady curled rows at the world's own curled draw: %d pairs of %d, "
           "worst place %.6f units, turn %.6f degrees (row %d; gate 0.0001 units, 0.001 degrees)", curled_cmp, curled, worst_c_t, worst_c_a, c_row);
-    CHECK(own_tris == 0u, "SF8 beta 1b: with the Crystal Ring and the Light Speed Shoes shown, no triangle of Sonic's own models (the game's upgrade pieces included) is "
-          "drawn on the skin: %u (upgrade pieces on a skin are beta 1c)", (unsigned)own_tris);
+    /* 1.0.0-beta2 (b2-1c-lib): beta 1c draws the game's upgrade pieces on a body that fits them (R-U2 (3), the word auto: "Sonic as a file" fits exactly), so with
+       the upgrades shown the triangles of Sonic's own models on the skin are those pieces (in pairs whose read-out says so); with the UPG field 2 ("no piece at
+       all", SA1_SKIN_ANIM_UPG_SHIFT) none, as beta 1b drew it */
+    {
+        uint32_t off_tris = 0, game_pairs = 0, game_pairs_off = 0, plain_tris = 0;
+        sf8_count(&s.d, SA1_SKIN_ANIM_NO_PLANT | SA1_SKIN_ANIM_NO_STITCH, &plain_tris, &game_pairs);
+        sf8_count(&s.d, SA1_SKIN_ANIM_NO_PLANT | SA1_SKIN_ANIM_NO_STITCH | (2u << SA1_SKIN_ANIM_UPG_SHIFT), &off_tris, &game_pairs_off);
+        CHECK(off_tris == 0u && game_pairs_off == 0u && (own_tris == 0u || game_pairs > 0u),
+              "SF8 with the Crystal Ring and the Light Speed Shoes shown: the UPG field 2 (no piece) draws no triangle of Sonic's own models on the skin (%u, %u pairs "
+              "with the game's pieces); by default %u triangles of them (SF2's run; %u in a run of its own), the game's own pieces in %u pairs (R-U2 3, a body that fits)",
+              (unsigned)off_tris, (unsigned)game_pairs_off, (unsigned)own_tris, (unsigned)plain_tris, (unsigned)game_pairs);
+    }
     printf("  info  SF2 rows keying a limb's position or a scale (the file keeps its own lengths): worst place %.4f (row %d); ball pairs %d, curled pairs %d, hidden "
            "pairs %d\n", worst_keyed, keyed_row, balls, curled, hidden);
     hmix(&steady, sizeof steady);
@@ -1041,10 +1085,14 @@ static void test_sf6(void)
           "SF6 two equal bodies: the first BODY, the second SUPER_BODY told by order (%u); an aura, an empty curled body, two balls by order, a head, a cube OTHER: "
           "roles %u %u %u %u %u %u %u %u", (unsigned)rep->file[1].told, (unsigned)rep->file[0].role, (unsigned)rep->file[1].role, (unsigned)rep->file[2].role,
           (unsigned)rep->file[3].role, (unsigned)rep->file[4].role, (unsigned)rep->file[5].role, (unsigned)rep->file[6].role, (unsigned)rep->file[7].role);
-    CHECK((rep->roles_drawn & (1u << SA1_SKIN_ROLE_HEAD)) == 0u && (rep->roles_unused & (1u << SA1_SKIN_ROLE_SUPER_BODY)) && (rep->roles_unused & (1u << SA1_SKIN_ROLE_AURA)) &&
+    /* 1.0.0-beta2 (b2-1c-lib): the Super body and the aura are kept now (D-1c-5) and count as drawn when their lane draws them (the skin turns Super; the parts
+       loaded), else unused: each in exactly one of the two sets. The head (the body has its own) and the empty curled body stay unused as in beta 1b */
+    CHECK((rep->roles_drawn & (1u << SA1_SKIN_ROLE_HEAD)) == 0u &&
+          (((rep->roles_drawn >> SA1_SKIN_ROLE_SUPER_BODY) ^ (rep->roles_unused >> SA1_SKIN_ROLE_SUPER_BODY)) & 1u) != 0u &&
+          (((rep->roles_drawn >> SA1_SKIN_ROLE_AURA) ^ (rep->roles_unused >> SA1_SKIN_ROLE_AURA)) & 1u) != 0u &&
           rep->curled_parts == 0u && rep->head_used == 0u,
-          "SF6 beta 1b draws the body and the ball; the Super body, the aura, the empty curled body and the head (the body has its own) are told and unused: drawn %X, unused %X",
-          (unsigned)rep->roles_drawn, (unsigned)rep->roles_unused);
+          "SF6 the body and the ball drawn; the Super body and the aura each drawn or unused (beta 1c: by their lanes), the empty curled body and the head (the body has "
+          "its own) told and unused: drawn %X, unused %X", (unsigned)rep->roles_drawn, (unsigned)rep->roles_unused);
     /* SF13: the votes order two bodies the measure cannot tell: three action items naming the second's root */
     {
         sa1_skin_item it[3];
@@ -2623,6 +2671,11 @@ static void test_jf4(void)
 #define SGF_144       0x708FB13Fu     /*  first recording, every pair, was 06D81D2F 7D4B051C C4AD21B8 on beta 1b and differed only in pair 0's two frames, by design: the plant's default) */
 #define SGF_SCRIPT2   0xB1E02B99u
 #define SGF_ANIM      (SA1_SKIN_ANIM_GLOW | SA1_SKIN_ANIM_GLOW_GAME | SA1_SKIN_ANIM_NO_PLANT | SA1_SKIN_ANIM_NO_STITCH)
+/* 1.0.0-beta2 (b2-1c-lib): the pin's run asks for no upgrade piece (the UPG field 2): script 1 shows the upgrades, which beta 1b drew as the plain parts and beta 1c
+   draws as the game's pieces on a body that fits (R-U2 3, by design); every other 1c part is off in the pin's run by itself (no Super world, no AURA file, no
+   quills bit). The default's script-1 hashes are printed beside it, not pinned */
+#define SGF_NO_PIECES (2u << SA1_SKIN_ANIM_UPG_SHIFT)
+static uint32_t g_sgf_anim = SGF_ANIM | SGF_NO_PIECES;
 
 static uint32_t sgf_u32(uint32_t h, uint32_t v)
 {
@@ -2705,7 +2758,7 @@ static int sgf_run(const sa1_skin_desc *skin, int mode, uint32_t *h_out, uint32_
         printf("  S-GOLD-F create: %s\n", sa1_last_error(g_ctx));
         return -1;
     }
-    sa1_character_set_option(g_ctx, id, SA1_COPT_SKIN_ANIM, (int32_t)SGF_ANIM);
+    sa1_character_set_option(g_ctx, id, SA1_COPT_SKIN_ANIM, (int32_t)g_sgf_anim);
     sa1_character_skin_archive(g_ctx, id, &arch);
     if (mode != 2) {
         flags_on(id);
@@ -2807,12 +2860,28 @@ static void test_sgold_f(void)
             return;
         }
     }
-    printf("  info  S-GOLD-F option %u: script 1 by pairs %08X (%u skin triangles), at 144 Hz as Garry's Mod calls it %08X (%u), script 2 %08X (%u)\n", (unsigned)SGF_ANIM,
+    printf("  info  S-GOLD-F option %u: script 1 by pairs %08X (%u skin triangles), at 144 Hz as Garry's Mod calls it %08X (%u), script 2 %08X (%u)\n", (unsigned)g_sgf_anim,
            (unsigned)h[0], (unsigned)t[0], (unsigned)h[1], (unsigned)t[1], (unsigned)h[2], (unsigned)t[2]);
     printf("DETERMINISM sgold-f %08X %08X %08X\n", (unsigned)h[0], (unsigned)h[1], (unsigned)h[2]);
     CHECK(t[0] > 0u && t[1] > 0u && t[2] > 0u && h[0] == SGF_PAIRS && h[1] == SGF_144 && h[2] == SGF_SCRIPT2,
           "JF1 S-GOLD-F Sonic as a file with NO_PLANT | NO_STITCH byte for byte 1.0.0-beta1b's: %08X %08X %08X (1.0.0-beta1b: %08X %08X %08X)", (unsigned)h[0], (unsigned)h[1],
           (unsigned)h[2], (unsigned)SGF_PAIRS, (unsigned)SGF_144, (unsigned)SGF_SCRIPT2);
+    {
+        /* 1.0.0-beta2 (b2-1c-lib): the same runs with the UPG field 0 (the word auto: the game's pieces where the body fits), not pinned: script 2 shows no upgrade
+           and stays the pin's */
+        uint32_t hd[3] = { 0, 0, 0 }, td[3] = { 0, 0, 0 };
+        g_sgf_anim = SGF_ANIM;
+        for (k = 0; k < 3; k++) {
+            if (sgf_run(&s.d, k, &hd[k], &td[k]) != 0) {
+                break;
+            }
+        }
+        g_sgf_anim = SGF_ANIM | SGF_NO_PIECES;
+        printf("  info  S-GOLD-F option %u (the upgrade pieces by the word): script 1 by pairs %08X (%u skin triangles), at 144 Hz %08X (%u), script 2 %08X (%u)\n",
+               (unsigned)SGF_ANIM, (unsigned)hd[0], (unsigned)td[0], (unsigned)hd[1], (unsigned)td[1], (unsigned)hd[2], (unsigned)td[2]);
+        CHECK(k == 3 && hd[2] == SGF_SCRIPT2, "S-GOLD-F's second script (no upgrade shown) with the pieces by the word: %08X (the pin %08X)", (unsigned)hd[2],
+              (unsigned)SGF_SCRIPT2);
+    }
     sa1_skin_release(g_ctx, s.id);
     fs_free(&s);
 }
@@ -3866,6 +3935,343 @@ static void test_fix_lows(void)
     free(rep);
 }
 
+/* ---- SF17 (1.0.0-beta2, lane b2-1c-lib; build/research/plan100b2/1c/section.md 4.1 step 5, D-1c-5): a skin whose files hold every role keeps exactly the extra
+ * trees (the Super body, the Super ball, the aura, the ring, both shoes, the head), in the slot's window after the beta 1b trees, whose addresses do not move; and the
+ * draws of its BODY in a plain world (no Super pair, no upgrade shown, no charge, no quills bit) are byte for byte those of the same skin with its extras dropped. A
+ * draw's texture is hashed by its picture's name (s<set>n<number>): the pieces' pictures count as used when the skin's word lets them be drawn (skins2-tex), which
+ * may move archive positions, never what a part shows. Every file is Sonic's own (the disc in memory) or an edit of it ---- */
+static uint32_t sf17_render(uint32_t h, const sa1_render *r, uint32_t arch)
+{
+    uint32_t i;
+    if (r == NULL) {
+        return sgf_u32(h, 0xA5A5A5A5u);
+    }
+    h = sgf_u32(h, r->num_triangles);
+    h = sgf_bytes(h, r->position, sizeof r->position);
+    if (r->num_triangles) {
+        if (r->positions) {
+            h = sgf_bytes(h, r->positions, 36u * r->num_triangles);
+        }
+        if (r->normals) {
+            h = sgf_bytes(h, r->normals, 36u * r->num_triangles);
+        }
+        if (r->uvs) {
+            h = sgf_bytes(h, r->uvs, 24u * r->num_triangles);
+        }
+        if (r->colors) {
+            h = sgf_bytes(h, r->colors, 12u * r->num_triangles);
+        }
+    }
+    h = sgf_u32(h, r->num_draws);
+    for (i = 0; i < r->num_draws && r->draws != NULL; i++) {
+        const sa1_draw *d = &r->draws[i];
+        h = sgf_u32(h, d->prim);
+        h = sgf_u32(h, d->first);
+        h = sgf_u32(h, d->count);
+        if (d->archive >= 0 && (uint32_t)d->archive == arch && d->texture >= 0) {
+            sa1_texture_info ti;
+            memset(&ti, 0, sizeof ti);
+            ti.struct_size = sizeof ti;
+            if (sa1_texture_get(g_ctx, SA1_CHAR_SONIC, arch, (uint32_t)d->texture, &ti) == SA1_OK && ti.name != NULL) {
+                h = sgf_bytes(h, ti.name, strlen(ti.name));
+            } else {
+                h = sgf_u32(h, 0xEEEEEEEEu);
+            }
+        } else {
+            h = sgf_u32(h, (uint32_t)d->archive);
+            h = sgf_u32(h, (uint32_t)d->texture);
+        }
+        h = sgf_u32(h, d->material);
+        h = sgf_u32(h, d->flags);
+        h = sgf_u32(h, (uint32_t)d->blend_src | ((uint32_t)d->blend_dst << 8) | ((uint32_t)d->source << 16));
+        h = sgf_bytes(h, d->diffuse, 4);
+    }
+    h = sgf_u32(h, r->num_sprites);
+    if (r->num_sprites && r->sprites) {
+        h = sgf_bytes(h, r->sprites, sizeof r->sprites[0] * r->num_sprites);
+    }
+    return h;
+}
+
+/* one plain-world run: which 0 the first script without the upgrades' flags or rings (no charge, no upgrade shown; 500 pairs), 1 the second script (300) */
+static int sf17_run(const sa1_skin_desc *skin, uint32_t anim, int which, uint32_t *h_out, uint32_t *tris, uint32_t *super_pairs)
+{
+    sa1_character_id id = 0;
+    uint32_t h = 2166136261u, arch = 0;
+    int p, np = which == 0 ? 500 : 300;
+    *tris = *super_pairs = 0;
+    if (create(skin, &id) != SA1_OK || id == 0) {
+        printf("  SF17 create: %s\n", sa1_last_error(g_ctx));
+        return -1;
+    }
+    sa1_character_set_option(g_ctx, id, SA1_COPT_SKIN_ANIM, (int32_t)anim);
+    sa1_character_skin_archive(g_ctx, id, &arch);
+    for (p = 0; p < np; p++) {
+        float sx = 0.0f, sy;
+        uint32_t b;
+        int sub;
+        sa1_skin_frame_info fi;
+        if (which == 0) {
+            b = script(p, &sy, id);
+            tick(id, sy, b);
+        } else {
+            b = script2(p, &sx, &sy);
+            tick2(id, sx, sy, b);
+        }
+        memset(&fi, 0, sizeof fi);
+        fi.struct_size = sizeof fi;
+        if (sa1_character_skin_frame(g_ctx, id, &fi) == SA1_OK && fi.super_pair) {
+            (*super_pairs)++;
+        }
+        for (sub = 0; sub < 2; sub++) {
+            const sa1_render *r = NULL;
+            sa1_character_render(g_ctx, id, sub ? 0.5f : 0.0f, &r);
+            if (p == 0) {
+                continue;
+            }
+            h = sf17_render(h, r, arch);
+            *tris += skin_tris_of(r, arch);
+        }
+    }
+    sa1_character_destroy(g_ctx, id);
+    *h_out = h;
+    return 0;
+}
+
+static void test_sf17(void)
+{
+    const sa1_charset *cs = &g_ctx->chars[SA1_CHAR_SONIC];
+    static const char *const names[10] = { "models/a_body.sa1mdl", "models/b_ball.sa1mdl", "models/c_curled.sa1mdl", "models/d_superbody.sa1mdl",
+                                           "models/e_superball.sa1mdl", "models/f_aura.sa1mdl", "models/g_head.sa1mdl", "models/h_ring.sa1mdl",
+                                           "models/i_shoe_r.sa1mdl", "models/j_shoe_l.sa1mdl" };
+    static const uint32_t want_role[10] = { SA1_SKIN_ROLE_BODY, SA1_SKIN_ROLE_BALL, SA1_SKIN_ROLE_CURLED, SA1_SKIN_ROLE_SUPER_BODY, SA1_SKIN_ROLE_SUPER_BALL,
+                                            SA1_SKIN_ROLE_AURA, SA1_SKIN_ROLE_HEAD, SA1_SKIN_ROLE_RING, SA1_SKIN_ROLE_SHOES, SA1_SKIN_ROLE_SHOES };
+    static const int32_t want_xt[10] = { -1, -1, -1, (int32_t)SK_XT_SUPER_BODY, (int32_t)SK_XT_SUPER_BALL, (int32_t)SK_XT_AURA, (int32_t)SK_XT_HEAD,
+                                         (int32_t)SK_XT_RING, (int32_t)SK_XT_SHOE_R, (int32_t)SK_XT_SHOE_L };
+    static const uint32_t anims[2] = { SGF_ANIM, SA1_SKIN_ANIM_GLOW | SA1_SKIN_ANIM_TRAIL };
+    uint32_t want_role_x[10], nkeep = SK_XTREES;
+    int32_t want_xt_x[10];
+    fskin A, B;
+    sa1_skin_report *rep = (sa1_skin_report *)calloc(1, sizeof *rep);
+    mb_file f[10], cand;
+    const sk_file *fa, *fb;
+    uint32_t k, roles_ok = 0, bad_addr = 0, moved = 0, kept = 0;
+    int r = 0, sign, found = 0;
+    sa1_status st;
+    printf("SF17 (1.0.0-beta2) the extra trees kept in the window; the BODY's draws byte for byte those of the skin without them\n");
+    memcpy(want_role_x, want_role, sizeof want_role_x);
+    memcpy(want_xt_x, want_xt, sizeof want_xt_x);
+    if (!g_have_files || rep == NULL) {
+        CHECK(0, "SF17 the files");
+        free(rep);
+        return;
+    }
+    memset(f, 0, sizeof f);
+    f[0] = mf_copy(&g_body);
+    f[1] = mf_copy(&g_ball);
+    f[2] = mf_copy(&g_curled);
+    /* the Super body: the head turned so that it rises more (the sign that makes it the higher, found by the measure) */
+    for (sign = 1; sign >= -1 && !found; sign -= 2) {
+        fskin t;
+        if (build_edit(cs->main_object_addr, NULL, ed_head, sign * 0x1000, &cand) != 0) {
+            r = 1;
+            break;
+        }
+        fs_init(&t, "sf17probe");
+        t.files[0].role = SA1_SKIN_ROLE_AUTO;
+        t.files[0].bytes = f[0].data;
+        t.files[0].size = f[0].size;
+        t.files[0].name = names[0];
+        t.files[1].role = SA1_SKIN_ROLE_AUTO;
+        t.files[1].bytes = cand.data;
+        t.files[1].size = cand.size;
+        t.files[1].name = names[3];
+        t.fd.num_files = 2;
+        rep->struct_size = sizeof *rep;
+        st = sa1_skin_check(g_ctx, &t.d, rep);
+        if (st == SA1_OK && rep->file[0].role == SA1_SKIN_ROLE_BODY && rep->file[1].role == SA1_SKIN_ROLE_SUPER_BODY && rep->file[1].told == SA1_SKIN_TOLD_MEASURE) {
+            f[3] = cand;
+            found = 1;
+        } else {
+            mb_file_free(&cand);
+        }
+    }
+    r |= !found;
+    f[4] = mf_copy(&g_ball);
+    r |= build_edit(cs->main_object_addr, NULL, ed_aura, 0, &f[5]);
+    r |= build_edit(cs->main_object_addr, NULL, ed_head_file, 0, &f[6]);
+    r |= build_edit(0x8C1E12ACu, NULL, NULL, 0, &f[7]);     /* the worn Crystal Ring, the right and the left worn Light Speed Shoe (SonicMain's three links) */
+    r |= build_edit(0x8C1E0EB0u, NULL, NULL, 0, &f[8]);
+    r |= build_edit(0x8C1E0550u, NULL, NULL, 0, &f[9]);
+    if (r) {
+        CHECK(0, "SF17 the built files (a Super body told by measure: %d)", found);
+        for (k = 0; k < 10u; k++) {
+            mb_file_free(&f[k]);
+        }
+        free(rep);
+        return;
+    }
+    fs_init(&A, "sf17plain");
+    fs_init(&B, "sf17every");
+    for (k = 0; k < 10u; k++) {
+        if (k < 3u) {
+            mb_file c = mf_copy(&f[k]);
+            fs_add(&A, names[k], &c);
+        }
+        fs_add(&B, names[k], &f[k]);        /* (B owns the built files) */
+    }
+    /* the worn ring and shoes are told only when the charset holds the worn objects (sk_base_init, beta 1b's rule): else OTHER, and not kept */
+    {
+        uint32_t o, worn = 0;
+        for (o = 0; o < cs->objects.count; o++) {
+            uint32_t a = SA1_VEC(cs->objects, sa1_object)[o].addr & 0x1FFFFFFFu;
+            worn += a == (0x8C1E12ACu & 0x1FFFFFFFu) || a == (0x8C1E0EB0u & 0x1FFFFFFFu) || a == (0x8C1E0550u & 0x1FFFFFFFu);
+        }
+        printf("  info  SF17 the charset holds %u of the 3 worn upgrade objects (the ring and shoes are told by their shapes only then)\n", (unsigned)worn);
+        if (worn < 3u) {
+            want_role_x[7] = want_role_x[8] = want_role_x[9] = SA1_SKIN_ROLE_OTHER;
+            want_xt_x[7] = want_xt_x[8] = want_xt_x[9] = -1;
+            nkeep = 4u;
+        }
+    }
+    rep->struct_size = sizeof *rep;
+    st = sa1_skin_preload(g_ctx, &A.d, rep);
+    CHECK(st == SA1_OK, "SF17 the skin without extras loads: %s", sa1_status_string(st));
+    st = sa1_skin_preload(g_ctx, &B.d, rep);
+    for (k = 0; k < 10u && k < rep->num_files; k++) {
+        roles_ok += rep->file[k].role == want_role_x[k];
+    }
+    CHECK(st == SA1_OK && roles_ok == 10u, "SF17 every role told: %s, %u of 10 as built (body, ball, curled, Super body by measure, Super ball by order, aura, head, ring, "
+          "shoes right and left): %u %u %u %u %u %u %u %u %u %u", sa1_status_string(st), (unsigned)roles_ok, (unsigned)rep->file[0].role, (unsigned)rep->file[1].role,
+          (unsigned)rep->file[2].role, (unsigned)rep->file[3].role, (unsigned)rep->file[4].role, (unsigned)rep->file[5].role, (unsigned)rep->file[6].role,
+          (unsigned)rep->file[7].role, (unsigned)rep->file[8].role, (unsigned)rep->file[9].role);
+    fa = sa1k_test_file_of(g_ctx, A.id);
+    fb = sa1k_test_file_of(g_ctx, B.id);
+    if (fa == NULL || fb == NULL) {
+        CHECK(0, "SF17 both skins loaded");
+    } else {
+        uint32_t t, i;
+        for (t = 0; t < SK_XTREES; t++) {
+            kept += fb->have_xtree[t] != 0;
+            for (i = 0; fb->have_xtree[t] && i < fb->xtree[t].num_nodes; i++) {
+                uint32_t m = fb->xtree[t].nodes[i].model & 0x1FFFFFFFu;
+                if (m != 0u && (m < fb->base + fa->block_size || m >= fb->base + fb->block_size)) {
+                    bad_addr++;     /* before the beta 1b trees' end, or past the block */
+                }
+            }
+        }
+        for (t = 0; t < SK_TREES; t++) {
+            if (fa->have_tree[t] != fb->have_tree[t] || fa->tree[t].num_nodes != fb->tree[t].num_nodes) {
+                moved++;
+                continue;
+            }
+            for (i = 0; fa->have_tree[t] && i < fa->tree[t].num_nodes; i++) {
+                if ((fa->tree[t].nodes[i].model == 0u) != (fb->tree[t].nodes[i].model == 0u) ||
+                    (fa->tree[t].nodes[i].model != 0u && fa->tree[t].nodes[i].model - fa->base != fb->tree[t].nodes[i].model - fb->base)) {
+                    moved++;
+                }
+            }
+        }
+        for (k = 3; k < 10u; k++) {
+            if (want_xt_x[k] >= 0 && (!fb->have_xtree[want_xt_x[k]] || fb->xtree[want_xt_x[k]].file != k)) {
+                bad_addr++;
+            }
+        }
+        CHECK(kept == nkeep && fb->xtrees_dropped == 0u && fa->have_xtree[0] == 0 && bad_addr == 0u && moved == 0u && fb->block_size <= SK_FILE_WINDOW_SIZE &&
+              fb->block_size > fa->block_size,
+              "SF17 D-1c-5: %u of %u extra trees kept, each at its own file (shoes by side), every model after the beta 1b trees and inside the window (%u faults); "
+              "the beta 1b trees at the same offsets as without them (%u moved); the block %u bytes (%u without the extras; the window %u)", (unsigned)kept,
+              (unsigned)nkeep, (unsigned)bad_addr, (unsigned)moved, (unsigned)fb->block_size, (unsigned)fa->block_size, (unsigned)SK_FILE_WINDOW_SIZE);
+        CHECK(fb->xtree[SK_XT_SUPER_BODY].st_ok == fb->tree[SK_TREE_BODY].st_ok && fb->xtree[SK_XT_SUPER_BODY].glow != NULL && fb->xtree[SK_XT_AURA].glow != NULL,
+              "SF17 the Super body has its own stitch tables (active %d, the body's %d) and glow shells; the aura its shells", fb->xtree[SK_XT_SUPER_BODY].st_ok,
+              fb->tree[SK_TREE_BODY].st_ok);
+        hmix(&kept, sizeof kept);
+    }
+    /* the draws, plain world, with every 1c option at its default */
+    {
+        uint32_t ha, hb, ta, tb, sa, sb, eq = 0, runs = 0, any_super = 0;
+        int a, w;
+        for (a = 0; a < 2; a++) {
+            for (w = 0; w < 2; w++) {
+                if (sf17_run(&A.d, anims[a], w, &ha, &ta, &sa) != 0 || sf17_run(&B.d, anims[a], w, &hb, &tb, &sb) != 0) {
+                    continue;
+                }
+                runs++;
+                eq += ha == hb && ta == tb && ta > 0u;
+                any_super += sa + sb;
+                printf("  info  SF17 option %u, script %d: without the extras %08X (%u skin triangles), with them %08X (%u)\n", (unsigned)anims[a], w + 1, (unsigned)ha,
+                       (unsigned)ta, (unsigned)hb, (unsigned)tb);
+                hmix(&ha, sizeof ha);
+            }
+        }
+        CHECK(runs == 4u && eq == 4u && any_super == 0u,
+              "SF17 the BODY's draws in a plain world byte for byte the same with the extras kept: %u of 4 runs equal (two options, two scripts; %u Super pairs)",
+              (unsigned)eq, (unsigned)any_super);
+    }
+    sa1_skin_release(g_ctx, A.id);
+    sa1_skin_release(g_ctx, B.id);
+    fs_free(&A);
+    fs_free(&B);
+    free(rep);
+}
+
+/* SF17's second part (the owner's answer 52, rounds plan 14.1bu): sa1_skin_file_desc.super_glow_rgb, the skin.ini super_glow, reaches the loaded skin as the colour of
+   its glow while Super (sk_file.super_glow_rgb / have_super_glow, which b2-1c-super's Super pair hands its shells); out of 0..1 it is ignored with a line; a host
+   whose struct_size stops short of it hands none */
+static void test_sf17_glow(void)
+{
+#if defined(SA1_API_SKIN_SUPER)
+    static const char *const ids[4] = { "sf17glow", "sf17glowbad", "sf17glowshort", "sf17glowneg" };
+    static const float cols[4][3] = { { 0.25f, 0.5f, 1.0f }, { 2.0f, 0.0f, 0.0f }, { 1.0f, 1.0f, 0.0f }, { -0.5f, 0.0f, 0.0f } };
+    sa1_skin_report *rep = (sa1_skin_report *)calloc(1, sizeof *rep);
+    int ok[4] = { 0, 0, 0, 0 }, k, said = 0, said_neg = 0;
+    printf("SF17 the skin.ini super_glow (sa1_skin_file_desc.super_glow_rgb)\n");
+    if (!g_have_files || rep == NULL) {
+        CHECK(0, "SF17 super_glow: the files");
+        free(rep);
+        return;
+    }
+    for (k = 0; k < 4; k++) {
+        fskin s;
+        const sk_file *f;
+        mb_file a = mf_copy(&g_body);
+        fs_init(&s, ids[k]);
+        fs_add(&s, "models/a_body.sa1mdl", &a);
+        memcpy(s.fd.super_glow_rgb, cols[k], sizeof s.fd.super_glow_rgb);
+        if (k == 2) {
+            s.fd.struct_size = (uint32_t)offsetof(sa1_skin_file_desc, super_glow_rgb);
+        }
+        g_log_want = "super_glow_rgb is not 0 to 1";
+        g_log_hits = 0;
+        g_quiet = 1;
+        rep->struct_size = sizeof *rep;
+        if (sa1_skin_preload(g_ctx, &s.d, rep) == SA1_OK && (f = sa1k_test_file_of(g_ctx, s.id)) != NULL) {
+            if (k == 0) {
+                ok[k] = f->have_super_glow == 1 && f->super_glow_rgb[0] == 0.25 && f->super_glow_rgb[1] == 0.5 && f->super_glow_rgb[2] == 1.0;
+            } else {
+                ok[k] = f->have_super_glow == 0 && f->super_glow_rgb[0] == 0.0;
+            }
+            if (k == 1) {
+                said = g_log_hits;
+            }
+            if (k == 3) {
+                said_neg = g_log_hits;
+            }
+        }
+        g_quiet = 0;
+        g_log_want = NULL;
+        sa1_skin_release(g_ctx, s.id);
+        fs_free(&s);
+    }
+    CHECK(ok[0] && ok[1] && said == 1 && ok[2] && ok[3] && said_neg == 1, "SF17 super_glow: given 0.25 0.5 1.0 reaches the skin (%d); 2.0 is ignored with one "
+          "line (%d, %d lines); a struct_size short of it hands none (%d); -0.5 is ignored with one line too (%d, %d lines)", ok[0], ok[1], said, ok[2], ok[3],
+          said_neg);
+    free(rep);
+#else
+    printf("SF17 super_glow: this libsa1.h has no SA1_API_SKIN_SUPER yet\n");
+#endif
+}
+
 int main(int argc, char **argv)
 {
     sa1_host h;
@@ -3914,6 +4320,8 @@ int main(int argc, char **argv)
     test_sgold_f();         /* round 1.0.0-beta1b2 (lane jit-plant): S-GOLD-F */
     test_jf();              /* round 1.0.0-beta1b2 (lane jit-plant): JF1-JF3 */
     test_jf4();             /* (b1b2-finish) JF4 */
+    test_sf17();            /* 1.0.0-beta2 (lane b2-1c-lib): SF17 */
+    test_sf17_glow();       /* ... and the owner's answer 52 */
     printf("DETERMINISM skinfile %08X\n", (unsigned)g_hash);
     printf("\nskinfile_test: %d checks, %d failed\n", g_ok + g_fail, g_fail);
     mb_file_free(&g_body);

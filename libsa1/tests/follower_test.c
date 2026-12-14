@@ -2708,16 +2708,24 @@ static void test_fpl(void)
             sa1_follower_speed(g_ctx, F, 1.0f);
             sa1_follower_stand(g_ctx, F, 0);
         }
-        /* what stays refused, as for the playable one: an emote */
+        /* an emote, as for the playable one: refused (the check as before) while this archive lists none for the kind; with
+           libsa1 0.7's step E open (src/sa1_emote.h SA1EM_EGGTIK_BUILT; emotes_ev.md 16.2.3 and 16.7 item 10: an Eggman or
+           Tikal follower plays the wheel's slot) the follower takes it, and it is stopped at once */
         {
             sa1_emote em;
+            uint32_t listed = sa1_emote_count(g_ctx, kk[ki], SA1_EMOTE_FORM_NORMAL);
             memset(&em, 0, sizeof em);
             em.struct_size = sizeof em;
             em.count = 1;
             em.items[0].source = SA1_EMOTE_ROW;
             em.items[0].index = 0u;
             st = sa1_character_emote(g_ctx, F, &em);
-            CHECK(SA1_FAILED(st), "FPL7 %s: an emote is refused as for the playable one: %s (%s)", kind_name(kk[ki]), sa1_status_string(st), sa1_last_error(g_ctx));
+            if (listed == 0u) {
+                CHECK(SA1_FAILED(st), "FPL7 %s: an emote is refused as for the playable one: %s (%s)", kind_name(kk[ki]), sa1_status_string(st), sa1_last_error(g_ctx));
+            } else {
+                CHECK(st == SA1_OK, "FPL7 %s: step E (%u emotes listed): the follower takes an emote, as the playable one: %s (%s)", kind_name(kk[ki]), (unsigned)listed, sa1_status_string(st), st == SA1_OK ? "" : sa1_last_error(g_ctx));
+                sa1_character_emote_stop(g_ctx, F, SA1_EMOTE_STOP_NOW);
+            }
         }
         sa1_character_destroy(g_ctx, F);
         sa1_character_destroy(g_ctx, L);

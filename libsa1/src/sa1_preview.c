@@ -68,12 +68,65 @@ typedef struct pv_tinfo {
  * (code_8C05DC60.c:97-99; review R.10): full size from the exec of age 23 (the review's "20 steps from 0" before the mode-0
  * step and the draw-then-grow order). A broken ground box has no grow-in (mode 3 at once: code_8C05D0A0.c:177-179).
  * records: the capture records a copy is expected to take per pair (task 3; a line n + 1, a circle n). */
+/* 1.0.0-beta2 (SA1_API_SET_CATALOGUE; gsa1_100_plan.md 3.6): 100-A's springs, the wide spring, the dash panel and the jump
+ * panel get pictures from their own code (each a "full" rotation type: the host applies the rotation, ROT_OUTER; settle 4:
+ * the exec of age 1 is the type's init, which draws nothing, and the copy draws at its size from its second pair on, MEASURED
+ * by preview_test "atypes" - the dash panel then pulses with a period of 4 pairs, its own animation; records per pair a
+ * bound, 12: at most 9 draws MEASURED there); the invisible volumes have none (their only
+ * draw is the game's debug mode: plan 2.3, set 3.5), so their exec stays 0 here and sa1_preview_type.available 0; the rows
+ * of later rounds come with their rounds (0: no picture yet).
+ * 100-B (b2-o-lib step 3; plan 3.6, R100.1): the checkpoint, the spikes, the iron ball, the bouncing iron ball (O FeBJG) and
+ * the four rockets, each ROT_OUTER, with their own animation (the spikes rise and fall in a cycle of 140 steps; O FeBJG
+ * rises and drops with a ring of dust at each landing); settle MEASURED by preview_test "bshow" (the first pair a copy
+ * draws whole: the checkpoint, the spikes and O FeBJG 2, settle 4; the iron ball 3, settle 6: its links from its third
+ * pair; Rocket H / V 21, settle 42: the flying part rises into the launcher's grip and waits there for a player; Rocket
+ * HS / VS 1, settle 2: closed without their switch); records a bound over the capture records MEASURED there
+ * (desc_records for the spikes and the iron ball, by their counts: 512 for 16 x 16 spikes, 119 for two balls at arm 50).
+ * No picture, so they keep their outline (plan 3.6): the switch (its display 8C067778
+ * draws only with a player within 410, 8C07CD16, and a showcase has none; its base and button through 8C638DEC draw in a
+ * character world) and the line rings (they draw nothing until their switch: 8C061C40 / 8C062020 wait for the flag). A
+ * showcase has no ground: O IRONB's blob shadow (8C05C41A draws it at the ground found below each ball, 8C05C560: y 0
+ * until its first look at 40 steps, then -1,000,000) is left out of its picture (split), and an O FeBJG with "ground
+ * move" (raw z 1) is made with raw z 0 (sa1_world_preview.c: 8C05C9CA would find no ground below, roll it away and
+ * remove it), the same picture as on flat ground. A rocket's target has no place in a description: the showcase puts it
+ * 100 units along the game's +x from the copy (sa1_world_preview.c), so Rocket H / HS face yaw 0, level, and the host's
+ * yaw turns them. A showcase holds at most SA1_SET_LAND_MAX moving-land entries (the iron ball, every rocket's launcher:
+ * 8C052A1E, a NULL entry faults its first use) and a new copy needs SA1PV_HEADROOM above the heap of the copies added in
+ * the last two pairs (sa1set_heap: an iron ball at arm 50 takes 24,288 bytes, its links' CCL_Init at its third step:
+ * sa1_world_set.c st_hold). */
 static const pv_tinfo k_tinfo[SA1SET_NTYPES] = {
     { SA1_PREVIEW_ROT_OUTER, 0u, 1u, 0x8C0869E8u },
     { SA1_PREVIEW_ROT_INNER, 0u, 0u, 0x8C087B80u },
     { SA1_PREVIEW_ROT_NONE, 47u, 8u, 0x8C05D10Cu },
     { SA1_PREVIEW_ROT_OUTER, 23u, 7u, 0x8C05D9F6u },
+    { SA1_PREVIEW_ROT_OUTER, 0u, 0u, 0u },              /* C CUBE: no picture */
+    { SA1_PREVIEW_ROT_OUTER, 0u, 0u, 0u },              /* C CYLINDER */
+    { SA1_PREVIEW_ROT_OUTER, 0u, 0u, 0u },              /* C SPHERE */
+    { SA1_PREVIEW_ROT_OUTER, 0u, 0u, 0u },              /* WALL */
+    { SA1_PREVIEW_ROT_OUTER, 4u, 12u, 0x8C065800u },    /* SPRING */
+    { SA1_PREVIEW_ROT_OUTER, 4u, 12u, 0x8C065EE4u },    /* SPRINGB */
+    { SA1_PREVIEW_ROT_OUTER, 4u, 12u, 0x8C067E40u },    /* O SPRING H */
+    { SA1_PREVIEW_ROT_OUTER, 4u, 12u, 0x8C059B48u },    /* O AXPNL */
+    { SA1_PREVIEW_ROT_OUTER, 4u, 12u, 0x8C05EB76u },    /* O JPanel */
+    /* 100-B */
+    { SA1_PREVIEW_ROT_OUTER, 4u, 16u, 0x8C064F40u },    /* O Save Point */
+    { SA1_PREVIEW_ROT_OUTER, 0u, 0u, 0u },              /* O SWITCH: no picture (8C067778 draws near a player only) */
+    { SA1_PREVIEW_ROT_OUTER, 0u, 0u, 0u },              /* O LINE RING: no picture */
+    { SA1_PREVIEW_ROT_OUTER, 0u, 0u, 0u },              /* O LINE RING V */
+    { SA1_PREVIEW_ROT_OUTER, 4u, 8u, 0x8C0682A0u },     /* O TOGE (records: desc_records, by its counts) */
+    { SA1_PREVIEW_ROT_OUTER, 6u, 8u, 0x8C05BD00u },     /* O IRONB (records: desc_records, by its arm) */
+    { SA1_PREVIEW_ROT_OUTER, 4u, 40u, 0x8C05C8B2u },    /* O FeBJG (records: the ball, its shadow, 16 dust puffs, twice) */
+    { SA1_PREVIEW_ROT_OUTER, 42u, 32u, 0x8C063100u },   /* Rocket H */
+    { SA1_PREVIEW_ROT_OUTER, 42u, 32u, 0x8C063360u },   /* Rocket V */
+    { SA1_PREVIEW_ROT_OUTER, 2u, 32u, 0x8C063220u },    /* Rocket HS */
+    { SA1_PREVIEW_ROT_OUTER, 2u, 32u, 0x8C063480u },    /* Rocket VS */
 };
+
+int sa1pv_type_ok(uint32_t type)
+{
+    const sa1set_type *t = sa1set_type_of(type);
+    return t != NULL && t->lib && k_tinfo[type - 1u].exec != 0;
+}
 
 static int pv_finite(float f)
 {
@@ -121,7 +174,7 @@ sa1_status sa1_preview_type_get(const sa1_context *ctx, uint32_t type, sa1_previ
     memset(&info, 0, sizeof info);
     info.struct_size = sizeof info;
     info.type = type;
-    info.available = (uint32_t)(sa1w_ready() && sa1w_set_exec_native(k_tinfo[type - 1u].exec));
+    info.available = (uint32_t)(sa1w_ready() && sa1pv_type_ok(type) && sa1w_set_exec_native(k_tinfo[type - 1u].exec));
     info.rotation = k_tinfo[type - 1u].rotation;
     info.settle_steps = k_tinfo[type - 1u].settle;
     sa1_copy_out(out, &info, sizeof info);
@@ -230,6 +283,7 @@ typedef struct pv_copy {
     uint32_t id;
     int32_t kind;
     uint32_t type, slot, tp, records;
+    uint32_t land;                          /* 1.0.0-beta2: the moving-land entries it takes (sa1set_type.land) */
     uint32_t steps, pairs;
     pv_frame fr[2];
     int32_t cur;                            /* the last pair's frame */
@@ -251,6 +305,8 @@ typedef struct pv_show {
     const sa1_charset *cs;
     sa1_meshbuf mb;
     uint32_t copies, leaving, idle, pairs, records_est, cap_capacity;
+    uint32_t land_est;                      /* 1.0.0-beta2: the live copies' moving-land entries */
+    uint32_t heap_pending, heap_prev;       /* ... and the heap bytes of the copies added since the last pair and before it */
     int32_t dead;
     sa1_status dead_status;
     char fault[256];
@@ -717,7 +773,31 @@ static sa1_status desc_take(sa1_context *ctx, const sa1_preview_desc *in, sa1_pr
         }
         break;
     default:
+        /* 1.0.0-beta2: the catalogue's bounds, as sa1_set_add's (a SA1_SCL_POINT target is not needed by a picture: 0 is
+           taken, as anything a record takes) */
+        for (i = 0; i < 3 && t->scl_kind != SA1_SCL_POINT; i++) {
+            int need_int = (t->param_int >> i) & 1u;
+            if (need_int ? !pv_is_int(d->params[i], t->pmin[i], t->pmax[i])
+                         : !(d->params[i] >= t->pmin[i] && d->params[i] <= t->pmax[i])) {
+                return sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "%s: params[%u] %g (%s%g..%g)", t->name, (unsigned)i,
+                                (double)d->params[i], need_int ? "an integer " : "", (double)t->pmin[i],
+                                (double)t->pmax[i]);
+            }
+        }
         break;
+    }
+    /* 1.0.0-beta2 (set 11.2 rule 5): the raw words, the meaning and the checks of a record's */
+    if ((d->flags & ~t->raw_axes) || d->reserved != 0) {
+        return sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "sa1_preview_desc: %s: flags 0x%X (its raw axes 0x%X), reserved %u",
+                        t->name, (unsigned)d->flags, (unsigned)t->raw_axes, (unsigned)d->reserved);
+    }
+    for (i = 0; i < 3; i++) {
+        if (!(d->flags & (1u << i))) {
+            d->raw_ang[i] = 0;
+        } else if (d->raw_ang[i] > t->raw_max[i]) {
+            return sa1_fail(ctx, SA1_ERR_INVALID_ARGUMENT, "%s: raw word %c 0x%X (at most 0x%X)", t->name, "XYZ"[i],
+                            (unsigned)d->raw_ang[i], (unsigned)t->raw_max[i]);
+        }
     }
     return SA1_OK;
 }
@@ -732,7 +812,39 @@ static uint32_t desc_records(const sa1_preview_desc *d)
         uint32_t n = (uint32_t)(int32_t)d->params[0];
         return d->params[2] == 1.0f ? n : n + 1u;
     }
+    if (d->type == SA1_OBJTYPE_O_TOGE) {
+        /* 1.0.0-beta2: x count * z count spikes (the game: under 1 is 1) and the base, two records each */
+        uint32_t nx = d->params[0] < 1.0f ? 1u : (uint32_t)d->params[0], nz = d->params[2] < 1.0f ? 1u : (uint32_t)d->params[2];
+        return 8u + 2u * nx * nz;
+    }
+    if (d->type == SA1_OBJTYPE_O_IRONB) {
+        /* the post and up to two balls, each a ball, its shadow and arm + 7 links (8C05C36A: i < arm + 7; the arm clamped to
+           -5..50 by the game, 8C05BDC8), a record each (MEASURED: 60 at arm 50 with one ball), and room */
+        float a = d->params[0] < -5.0f ? -5.0f : d->params[0] > 50.0f ? 50.0f : d->params[0];
+        return 8u + 2u * (uint32_t)(a + 10.0f);
+    }
     return k_tinfo[d->type - 1u].records;
+}
+
+/* 1.0.0-beta2: the moving-land entries and the heap bytes a copy takes at its init, as a record of the type (sa1set_type.land,
+   sa1set_heap) */
+static uint32_t desc_land(const sa1_preview_desc *d)
+{
+    const sa1set_type *t = d->type == SA1_PREVIEW_BOARD ? NULL : sa1set_type_of(d->type);
+    return t != NULL ? t->land : 0u;
+}
+
+static uint32_t desc_heap(const sa1_preview_desc *d)
+{
+    sa1_set_record r;
+    if (d->type == SA1_PREVIEW_BOARD) {
+        return 0u;
+    }
+    memset(&r, 0, sizeof r);
+    r.struct_size = sizeof r;
+    r.type = d->type;
+    memcpy(r.params, d->params, sizeof r.params);
+    return sa1set_heap(&r);
 }
 
 /* the eye's distance in front of the slot: every ring centre's 20-unit sphere inside the game's 640 x 480 screen (its
@@ -753,7 +865,7 @@ sa1_status sa1_preview_add(sa1_context *ctx, const sa1_preview_desc *in, uint32_
     pv_show *S;
     pv_copy *c;
     float extent = 0.0f;
-    uint32_t i, idx, slot, records, tp = 0, serial;
+    uint32_t i, idx, slot, records, land, heap, tp = 0, serial;
     sa1_status st;
     if (out_id != NULL) {
         *out_id = 0;
@@ -769,7 +881,7 @@ sa1_status sa1_preview_add(sa1_context *ctx, const sa1_preview_desc *in, uint32_
     if (st != SA1_OK) {
         return st;
     }
-    if (d.type != SA1_PREVIEW_BOARD && !sa1w_set_exec_native(k_tinfo[d.type - 1u].exec)) {
+    if (d.type != SA1_PREVIEW_BOARD && (!sa1pv_type_ok(d.type) || !sa1w_set_exec_native(k_tinfo[d.type - 1u].exec))) {
         return sa1_fail(ctx, SA1_ERR_UNSUPPORTED, "sa1_preview_desc: type %u: its code (%08X) is not in this build",
                         (unsigned)d.type, (unsigned)k_tinfo[d.type - 1u].exec);
     }
@@ -791,9 +903,15 @@ sa1_status sa1_preview_add(sa1_context *ctx, const sa1_preview_desc *in, uint32_
                         "%u, %u kept free)", kind_name(d.kind), (unsigned)(S->records_est + records),
                         (unsigned)S->cap_capacity, (unsigned)SA1PV_CAP_SPARE);
     }
-    if (sa1wp_heap_largest(S->w) < SA1PV_HEADROOM) {
+    land = desc_land(&d);
+    heap = desc_heap(&d);
+    if (S->land_est + land > SA1_SET_LAND_MAX) {
+        return sa1_fail(ctx, SA1_ERR_LIMIT, "previews: the showcase of %s would take %u moving-land entries (at most %u: "
+                        "SA1_SET_LAND_MAX)", kind_name(d.kind), (unsigned)(S->land_est + land), (unsigned)SA1_SET_LAND_MAX);
+    }
+    if (sa1wp_heap_largest(S->w) < SA1PV_HEADROOM + S->heap_pending + S->heap_prev + heap) {
         return sa1_fail(ctx, SA1_ERR_LIMIT, "previews: the showcase of %s has no %u-byte heap block left",
-                        kind_name(d.kind), (unsigned)SA1PV_HEADROOM);
+                        kind_name(d.kind), (unsigned)(SA1PV_HEADROOM + S->heap_pending + S->heap_prev + heap));
     }
     /* the free slot nearest the origin (the lowest index among equals): the game's own float arithmetic at a slot (a group
        places its rings at slot + offset) keeps half an ulp of the slot's coordinates, 0.00006 units at the 4 middle slots
@@ -827,6 +945,8 @@ sa1_status sa1_preview_add(sa1_context *ctx, const sa1_preview_desc *in, uint32_
     memcpy(wcp.rotation, d.rotation, sizeof wcp.rotation);
     wcp.cond = 0x8001u | ((d.state & SA1_SET_STATE_BROKEN) ? 0x0004u : 0u);
     wcp.bits = d.user_bits;
+    wcp.flags = d.flags;
+    memcpy(wcp.raw_ang, d.raw_ang, sizeof wcp.raw_ang);
     sa1wp_set_view(S->w, slot, view_dist(extent));
     st = sa1wp_add(S->w, &wcp, &tp);
     if (st != SA1_OK) {
@@ -851,6 +971,7 @@ sa1_status sa1_preview_add(sa1_context *ctx, const sa1_preview_desc *in, uint32_
     c->slot = slot;
     c->tp = tp;
     c->records = records;
+    c->land = land;
     c->fill = -1;
     R->copy[idx] = c;
     if (idx + 1u > R->hiwater) {
@@ -860,6 +981,8 @@ sa1_status sa1_preview_add(sa1_context *ctx, const sa1_preview_desc *in, uint32_
     S->slot_copy[slot] = (uint16_t)(idx + 1u);
     S->copies++;
     S->records_est += records;
+    S->land_est += land;
+    S->heap_pending += heap;
     S->idle = 0;
     for (i = 0; i < 2; i++) {
         c->fr[i].src = 0xFFFFFFFFu;
@@ -889,6 +1012,7 @@ sa1_status sa1_preview_remove(sa1_context *ctx, uint32_t id)
     if (S != NULL) {
         S->copies--;
         S->records_est -= c->records;
+        S->land_est -= c->land;
         S->slot_copy[c->slot] = 0;
         if (S->dead) {
             S->slot_state[c->slot] = PV_FREE;
@@ -1132,6 +1256,9 @@ static sa1_status split(sa1_context *ctx, pv_reg *R, pv_show *S)
                 if (c == NULL || c->fill < 0) {
                     continue;
                 }
+                if ((src->flags & SA1_DRAW_SHADOW) && c->type == SA1_OBJTYPE_O_IRONB) {
+                    continue;               /* 1.0.0-beta2: no ground below it in a showcase (k_tinfo's note) */
+                }
                 f = &c->fr[c->fill];
                 d = frame_draw(ctx, f, src, i, f->nt);
                 if (d == NULL || !frame_room_tris(ctx, f, f->nt + 1u)) {
@@ -1231,6 +1358,8 @@ static sa1_status show_pair(sa1_context *ctx, pv_reg *R, pv_show *S)
         return sa1_fail(ctx, st, "previews: the showcase of %s faulted: %s", kind_name(S->kind), S->fault);
     }
     S->pairs++;
+    S->heap_prev = S->heap_pending;         /* a copy takes its heap over its first three steps (an iron ball's links) */
+    S->heap_pending = 0;
     for (i = 0; i < R->hiwater; i++) {
         pv_copy *c = R->copy[i];
         if (c != NULL && c->kind == S->kind) {

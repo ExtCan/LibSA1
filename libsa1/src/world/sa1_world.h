@@ -296,8 +296,10 @@ typedef struct sa1g_inject {
     float analog_computed_stroke;
 } sa1g_inject;
 
-/* replay-executor override of one task exec address (freeze stubs, the landtable manager; 9.1 V4) */
-#define SA1G_MAX_XHOOKS 16u
+/* replay-executor override of one task exec address (freeze stubs, the landtable manager; 9.1 V4). 1.0.0-beta2 (lane
+   b2-o-lib): 48 (16 before): the object showcase (src/world/sa1_world_preview.c) hooks every exec of every SET type with a
+   picture; only worlds with a hook (showcases, replays) use them (sa1_world_tick.c: num_xhooks != 0) */
+#define SA1G_MAX_XHOOKS 48u
 typedef struct sa1g_xhook {
     uint32_t exec;              /* DC code address (compared physically) */
     sa1g_exec_fn fn;            /* NULL: frozen (the task is skipped) */

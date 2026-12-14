@@ -12,7 +12,11 @@ globals visible to the host (everything lives in an `sa1_context`), a flat versi
 `sadc/tools/pclower.py` and run in a Dreamcast-layout arena per character (design:
 `sadc/docs/libsa1_integration.md`).
 
-## Status (0.6.3, 2026-11-22)
+## Status (0.7.0, 2026-12-14)
+
+0.7.0 (G-SA1 1.0.0 beta 2): Super Sonic on a file skin (`SA1_API_SKIN_SUPER` 1): a skin with its own Super Sonic files turns Super as itself, with its own Super ball or the game's golden one, and a file skin wears the game's ring and shoes where they fit, its own Light Speed aura model, the game's quill sway as a choice and its own glow colour while Super; the game's springs, dash and jump panels, invisible volumes, checkpoints, switches, spikes, iron balls and rockets, run by the game's own decompiled code from the SET catalogue 1.0 (`SA1_API_SET_CATALOGUE` 1, 28 object types), with the host's checkpoint and switch state (`SA1_API_SET_HOST` 1); SA Tools animation files read with every size bounded (`SA1_API_MOTION` 1); emotes queued up to 32 steps, each blending into the next (`SA1_API_EMOTE_EX` 1), with Dr. Eggman's and Tikal's own emote lists; the cutscenes' lines in English, French, Spanish and German, read from the disc at run time (`SA1_API_EMOTE_LINES` 1; the library holds only numbers and SHA-1s); and a pose edit layer over a character's nodes (`SA1_API_POSE_EDIT` 1). The pose edit layer's preview still has known playback differences, which the posing tool's round will close. One existing field changes: `sa1_emote_info.label` is now always an empty string (C5: no SA Tools label ships; the field is kept). The world, its state and the strict replays stay the game's (113 traces, V7, bit-exact).
+
+### 0.6.3 (2026-11-22)
 
 0.6.3 (G-SA1 1.0.0 beta 1b2): Mecha Sonic and every file skin move as smoothly as Sonic at any frame rate (the plant without its per-frame push), welds from the game's own weld list where a skin fits it, and the model reader takes the valid layouts of more Mod Loader packs. 0.6.2 (G-SA1 1.0.0 beta 1b): skins from files (`SA1_API_SKIN_FILE` 1). The host hands over a skin's model files and pictures as bytes; libsa1 reads them with every offset, count and size bounded (Dreamcast and PC basic model layouts; PVMX, PVM, PRS, PVR, PNG, JPEG and DDS pictures, a magenta and black checkerboard for a missing one), tells each file's role by measure against the disc, and draws the skin over Sonic's own world at the render step, stitched where its pieces meet. The world, its state and the strict replays stay the game's (78 traces, V7, bit-exact).
 

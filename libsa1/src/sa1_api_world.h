@@ -306,7 +306,20 @@ sa1_status sa1w_character_peek(const sa1_context *ctx, sa1_character_id id, int3
                                            generation bits, a record no call could reach or remove (set_test r6
                                            after (10): a ghost ring taking a window unit); the ids keep their order */
 #define SA1SET_IDX_MASK  ((1u << SA1SET_IDX_BITS) - 1u)
-#define SA1SET_NTYPES    4u             /* SA1_OBJTYPE_RING .. SA1_OBJTYPE_ITEMBOX_AIR */
+/* 1.0.0-beta2 (SA1_API_SET_CATALOGUE, sadc docs/research/gsa1_100_set.md 11.1): the catalogue 1.0, rows 1..28 (4 until
+   then: SA1_OBJTYPE_RING .. SA1_OBJTYPE_ITEMBOX_AIR) */
+#define SA1SET_NTYPES    28u
+#define SA1SET_MAX_EXECS 10u            /* the execs a type's own tasks run with (the capture's object draws) */
+#define SA1SET_UNAV_WORDS ((SA1SET_NTYPES + 1u + 31u) / 32u)    /* the test mask of unavailable types, bit per type id */
+
+/* sa1set_type.cost: how a record's window units are counted (sa1set_cost) */
+#define SA1SET_COST_ONE    0u           /* 1 */
+#define SA1SET_COST_GRING  1u           /* a ring line n + 1, a circle n (objexec_O_GRING) */
+#define SA1SET_COST_LINE   2u           /* O LINE RING: (Uint16)(length / interval) + 1, at most 30 (8C061E68) */
+#define SA1SET_COST_LINE_V 3u           /* O LINE RING V: its arc's rings and the rest, at most 30 (8C0623A0) */
+#define SA1SET_COST_TOGE   4u           /* O TOGE: max(1, x count * z count / 8) (set 11.1, RS.11) */
+#define SA1SET_COST_FOUR   5u           /* O IRONB: 4 (plan R100.5) */
+#define SA1SET_COST_NONE   6u           /* SA1_SET_BUDGET_NONE: 0 */
 
 /* the catalogue (gen/objtypes.tsv; sa1_set.c) */
 typedef struct sa1set_type {
@@ -314,9 +327,24 @@ typedef struct sa1set_type {
     const char *name;           /* the game's list name */
     uint32_t exec;              /* DC address */
     uint8_t im, level;
-    uint16_t attr;              /* the list entry's attribute (0: the default range) */
+    uint16_t attr;              /* the list entry's attribute (0: the default range; 2: always) */
     float range;                /* SA1 units (the spawner's default 400 for attribute 0) */
     uint32_t cls, model, rotation_order, states, budget;
+    /* 1.0.0-beta2 (SA1_API_SET_CATALOGUE; gen/objtypes.tsv's new columns) */
+    uint32_t lib;               /* 1: this library runs the type (with its code in the build: available); 0: a number only */
+    uint32_t raw_axes;          /* SA1_SET_REC_RAW_* */
+    uint16_t raw_max[3];        /* the largest raw word per axis */
+    uint16_t scl_kind;          /* SA1_SCL_* */
+    uint32_t mirror;            /* 1: runs in follower worlds too */
+    uint32_t range_kind;        /* SA1_SET_RANGE_* */
+    uint32_t param_int;         /* bit i: params[i] an integer */
+    float pmin[3], pmax[3];     /* the library's bounds of params (SA1_SCL_POINT: unused, bounded like a position) */
+    uint32_t heap, heap_arm;    /* the game heap's bytes a live record takes (+ heap_arm per arm unit: O IRONB) */
+    uint32_t land;              /* moving-land pool entries a live record takes */
+    uint32_t cost;              /* SA1SET_COST_* */
+    uint32_t execs[SA1SET_MAX_EXECS];   /* every exec the type's tasks run with (0 ends the list): the list exec, what it
+                                           turns into (tp->exec =), its elemental tasks' (CreateElementalTask); children
+                                           run by their parent (8C098E98) carry the parent's exec */
 } sa1set_type;
 /* the catalogue entry of a type (NULL: unknown) */
 const sa1set_type *sa1set_type_of(uint32_t type);
@@ -339,7 +367,8 @@ typedef struct sa1set_registry {
     uint32_t ring_window, box_window;
     float margin;               /* SA1 units */
     uint32_t config_version;
-    uint32_t unavailable;       /* tests (sa1set_test_unavailable): types made unavailable, bit 1u << type */
+    uint32_t unavailable[SA1SET_UNAV_WORDS];    /* tests (sa1set_test_unavailable): types made unavailable, bit (type & 31) of
+                                                   word type / 32 (an array since the catalogue 1.0: set 11.1) */
     uint32_t free_head, free_count;     /* FIFO of freed entries (reused last) */
     uint16_t freeq[SA1_SET_MAX_RECORDS];
     sa1set_entry ent[SA1_SET_MAX_RECORDS];
@@ -349,7 +378,17 @@ typedef struct sa1set_registry {
     float view_tan;                 /* 0 = the game's screen */
     int32_t tier_hold;              /* tests (set_test (R6), as set_test (10) sets the windows): < 0 = SA1_SET_TIER_HOLD
                                        (registry_get's default), else the window's tier hold in pairs */
+    /* 1.0.0-beta2 (SA1_API_SET_CATALOGUE) */
+    uint32_t other_window;          /* the third budget (SA1_SET_BUDGET_OTHER units), default 64 */
+    uint32_t land_max;              /* tests: the window's land ceiling (0 = SA1_SET_LAND_MAX) */
+    uint32_t test_no_panel_rule;    /* tests (set_test "panels", the negative control): 1 = the panel 0 rule of set 10.4 off */
 } sa1set_registry;
+
+/* 1.0.0-beta2: the type of the catalogue is unavailable by the test mask */
+static inline int sa1set_test_off(const sa1set_registry *r, uint32_t type)
+{
+    return r != NULL && type < 32u * SA1SET_UNAV_WORDS && (r->unavailable[type / 32u] & (1u << (type & 31u))) != 0;
+}
 
 /* the registry of a context (NULL: no record was ever added and nothing configured) */
 sa1set_registry *sa1set_registry_of(const sa1_context *ctx);
@@ -377,10 +416,15 @@ static inline const sa1set_entry *sa1set_entry_of(const sa1set_registry *r, uint
     }
     return &r->ent[idx];
 }
-/* the ring tasks (SA1_SET_BUDGET_RING) or boxes (SA1_SET_BUDGET_BOX: 1) a record costs */
+/* the window units a record costs in its type's budget (SA1SET_COST_*: a RING 1, a ring group or line its rings, a box 1,
+   O TOGE by its size, O IRONB 4, SA1_SET_BUDGET_NONE 0) */
 uint32_t sa1set_cost(const sa1_set_record *r);
+/* 1.0.0-beta2: the game heap's bytes a live record takes (the heap rule of st_hold) */
+uint32_t sa1set_heap(const sa1_set_record *r);
 /* tests: a type made unavailable (sa1_set_add -> SA1_ERR_UNSUPPORTED) or available again; SA1_ERR_NOT_FOUND unknown type */
 sa1_status sa1set_test_unavailable(sa1_context *ctx, uint32_t type, int32_t unavailable);
+/* tests (1.0.0-beta2): the panel 0 rule off (1) or on (0, the default); the window's land ceiling (0: SA1_SET_LAND_MAX) */
+sa1_status sa1set_test_rules(sa1_context *ctx, int32_t no_panel_rule, uint32_t land_max);
 
 /* the world side (src/world/sa1_world_set.c; not in SA1_NO_WORLD builds) */
 struct sa1g_world;
@@ -408,6 +452,11 @@ typedef struct sa1set_world_info {
     uint32_t tier_held;         /* ... held back by the tier hold */
     float objview_scale;        /* the rt_objview kx_scale written (0: the game's screen) */
     uint32_t objview_found;     /* 1: the world's pcdata has the rt_objview block */
+    /* 1.0.0-beta2 (SA1_API_SET_CATALOGUE) */
+    uint32_t other_units;       /* SA1_SET_BUDGET_OTHER units of the selected records */
+    uint32_t land_units;        /* moving-land entries of the selected records (at most SA1_SET_LAND_MAX) */
+    uint32_t refused_land;      /* records left out by the land pool (over the world's life) */
+    uint32_t panels_off;        /* jump panel records left out for want of a panel 0 (counted at each window) */
 } sa1set_world_info;
 void sa1w_set_world_info(const struct sa1g_world *w, sa1set_world_info *out);
 /* tests: the condition slot of a record in a world (-1: none) and the world's state of it */

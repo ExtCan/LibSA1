@@ -48,6 +48,7 @@ import filecmp
 import glob
 import os
 import platform
+import shutil
 import struct
 import subprocess
 import sys
@@ -127,8 +128,111 @@ FOLLOWC = ["wv_follow_run", "wv_follow_pit", "wv_follow_offscreen", "sd_follow"]
 FOLLOW_NO_RAND = "stick_x,stick_y,buttons,pad_on,pad_press,analog_ang,analog_stroke,mode,smode,id,btimer,twp_flag,wtimer,ang,pos,mspd,macc," \
     "ang_aim,pspd,pacc,floor_normal,dotp,attr,last_attr,pwp_flag,jumptimer,nocontimer,waittimer,reqaction,action,lastaction,nextaction,nframe," \
     "equipment,item,land_count,px_calls,px_rand,px_frame_counter,px_rings,px_gravity,frame_counter,rings,gravity"
+# 1.0.0-beta2 (sadc docs/research/gsa1_100_plan.md 6.2, gsa1_100_b2.md 4.1 b2-o-lib (2) / (3); sadc build/research/r100/p-refs:
+# R0's lane p-refs recorded them, `trace --create-task EXEC:IM:LIST@X,Y,Z[,ANGX,ANGY,ANGZ]/SX,SY,SZ+ocp+late`, sidecar version 2
+# or 3, the version-3 X and Z words read by tests/world_replay.c): the batch of 1.0.0 made the SET spawner's way, replayed
+# like ITEMBOX, run in V5, V6, DISC and V7. OBJ100_A: chunk A (the invisible volumes, the springs, the wide spring, the dash
+# panel, the jump panels: 17). OBJ100_B: chunk B (18), listed when B has landed (b2-o-lib step (3)).
+# The sidecars are compared strictly but for ONE thing, found in the reference itself (obj100_masks): a created task the
+# original ended by the SET manager's range-out (its exec calls 8C0919CC, which turns it into DestroyTask once player 0, player
+# 1 and the camera are all beyond the condition's range: sadc asm 8C090FA0.src 8C0919CC / 8C0919E8) - libsa1 keeps 8C0919CC
+# `ret 0` by design (the SET window frees what leaves: plan 3.2 "Stays: 8C0919CC"), so from the step that task is gone in
+# the reference (its condition keeps bit 15, loses bit 0, and never comes back) its object state and its condition word are
+# left out of both sidecars before sa1trace.py compares them (masked copies NAME.refmask / NAME.mask in the output folder);
+# the player's records, every other task and every event stay compared at every step
+OBJ100_A = ["vol_cube_ec1", "vol_cyl_ec1", "vol_sphere_ec1", "vol_wall_ec1", "spring_ocp_ec1", "spring_add_ec1",
+            "spring_knux_ec1", "spring_big_ec1", "springb_ec1", "springb_nc_ec1", "springh_ec1", "dash_ec1", "dash_param_ec1",
+            "dash_gamma_fe1", "jpanel_chain_ec1", "jpanel_tails_ec1", "jpanel_gamma_ec1"]
+OBJ100_B = ["savept_ec1", "savept_tails_ec1", "savept_pass_ec1", "switch_k0_ec1", "switch_k1_ec1", "switch_k2_ec1",
+            "switch_k3_ec1", "switch_gamma_ec1", "linering_ec1", "lineringv_ec1", "toge_ec1", "toge_big_ec1", "ironb_ec1",
+            "febjg_ec1", "febjg_hit_ec1", "rocket_h_ec1", "rocket_v_ec1", "rocket_vs_ec1"]
+OBJ100 = OBJ100_A + OBJ100_B
 REPLAY_MAX_JOBS = 16    # replay_test.c MAX_JOBS
 REPLAY_DISC_IMAGES = 4  # src/world/sa1_api_world.c SA1W_DISC_IMAGES: character kinds per stage in one DISC context
+
+
+# ---- 1.0.0-beta2: OBJ100's range-out masks (see OBJ100_A above; sadc harness/src/sa1_trace_ext.h for the layout) --------
+OBJ_REC_V1 = 1736           # sa1_trace_obj_rec
+OBJ_OBJS_AT = 1544          # its obj[SA1_TOBJ_MAX_OBJS] (32 bytes each: handle, twp, tflag/cflag, eflag/mode, pos, angy)
+OBJ_NOBJS_AT = 12
+OBJ_MAX_OBJS = 6
+OBJ_TASK_EXT_AT = 280       # sa1_trace_obj_header_v2.task_ext[4] (32 bytes each: flags, scl[3], ocp_slot, ocp_range, ...)
+OBJ_TOBJ_T_OCP = 0x2
+
+
+def obj_sidecar(path):
+    """(header bytes, record size, [record bytearrays]) of a version 2 / 3 sidecar, or None"""
+    try:
+        b = open(path, "rb").read()
+    except OSError:
+        return None
+    if len(b) < 24 or b[:8] != b"SA1XOB01":
+        return None
+    version, hsize, rsize, count = struct.unpack_from("<IIII", b, 8)
+    if version not in (2, 3) or rsize < OBJ_REC_V1 + 16 or len(b) < hsize + count * rsize:
+        return None
+    return b[:hsize], rsize, [bytearray(b[hsize + i * rsize:hsize + (i + 1) * rsize]) for i in range(count)]
+
+
+def obj100_masks(ref_sidecar):
+    """{task k: the first record index from which the reference no longer has it} for every created task with an
+    OBJ_CONDITION that the original ended by the SET manager's range-out: from that record on the task's handle 0x80 + k is
+    never reported again, and its condition word keeps bit 15 (not collected: a GONE clears it) with bit 0 clear (no task)
+    in every later record"""
+    sc = obj_sidecar(ref_sidecar)
+    if sc is None:
+        return {}
+    hdr, rsize, recs = sc
+    out = {}
+    for k in range(4):
+        flags = struct.unpack_from("<I", hdr, OBJ_TASK_EXT_AT + 32 * k)[0] if len(hdr) >= OBJ_TASK_EXT_AT + 128 else 0
+        if not flags & OBJ_TOBJ_T_OCP:
+            continue
+        # live: its entry has a state (an ended task stays listed with its handle and zeros: tests/world_replay.c and
+        # sadc harness/src/ho_oracle.c report a task seen live, then not, that way)
+        seen = [any(struct.unpack_from("<I", r, OBJ_OBJS_AT + 32 * j)[0] == 0x80 + k and
+                    any(r[OBJ_OBJS_AT + 32 * j + 4:OBJ_OBJS_AT + 32 * j + 32])
+                    for j in range(min(OBJ_MAX_OBJS, struct.unpack_from("<I", r, OBJ_NOBJS_AT)[0]))) for r in recs]
+        if not any(seen) or seen[-1]:
+            continue
+        gone = max(i for i, s in enumerate(seen) if s) + 1
+        words = [struct.unpack_from("<I", r, OBJ_REC_V1 + 4 * k)[0] for r in recs]
+        if all((w >> 16) & 0x8000 and not (w >> 16) & 1 for w in words[gone + 1:]) and gone + 1 < len(recs):
+            out[k] = gone
+    return out
+
+
+def obj100_mask_write(src, dst, masks):
+    """src's sidecar with the masked tasks' object states (their handle kept, the rest zero: as an ended task is listed)
+    and condition words (0) left out from their record on"""
+    hdr, rsize, recs = obj_sidecar(src)
+    for k, first in masks.items():
+        for r in recs[first:]:
+            n = min(OBJ_MAX_OBJS, struct.unpack_from("<I", r, OBJ_NOBJS_AT)[0])
+            for j in range(n):
+                if struct.unpack_from("<I", r, OBJ_OBJS_AT + 32 * j)[0] == 0x80 + k:
+                    r[OBJ_OBJS_AT + 32 * j + 4:OBJ_OBJS_AT + 32 * j + 32] = bytes(28)
+            struct.pack_into("<I", r, OBJ_REC_V1 + 4 * k, 0)
+    with open(dst, "wb") as f:
+        f.write(hdr + b"".join(bytes(r) for r in recs))
+
+
+def obj100_pair(sadc, od, name, suffix, masks):
+    """the (reference, output) pair sa1trace.py compares: masked copies in the output folder when masks is not empty"""
+    ref = os.path.join(sadc, "build", "traces", "ref", name + ".bin")
+    mine = os.path.join(od, name + suffix + ".bin")
+    if not masks or not os.path.exists(mine) or not os.path.exists(mine[:-4] + ".obj.bin"):
+        return ref, mine
+    r2 = os.path.join(od, name + ".refmask.bin")
+    m2 = os.path.join(od, name + suffix + ".mask.bin")
+    if not os.path.exists(r2):
+        # once per run (run() empties the folder first): the pool starts each suffix's diff at once, so rewriting this shared
+        # copy for the next suffix could cut it under an earlier diff's read (a strict gate's V6 exit 1: b2-1c-super's note refmask)
+        shutil.copyfile(ref, r2)
+        obj100_mask_write(ref[:-4] + ".obj.bin", r2[:-4] + ".obj.bin", masks)
+    shutil.copyfile(mine, m2)
+    obj100_mask_write(mine[:-4] + ".obj.bin", m2[:-4] + ".obj.bin", masks)
+    return r2, m2
 
 
 def runnable(key):
@@ -251,9 +355,16 @@ def run(key, exe, sadc, gdi, out_dir, extra, traces, jobs):
         diffs = []
         for name in traces:
             ref = os.path.join(sadc, "build", "traces", "ref", name + ".bin")
+            masks = obj100_masks(ref[:-4] + ".obj.bin") if name in OBJ100 else {}
+            if masks:
+                print("[%s] OBJ100 %s: the reference's created task(s) %s end by the game's range-out (8C0919CC) at record(s) "
+                      "%s: from there their object state and condition word are left out of both sidecars (libsa1 keeps "
+                      "8C0919CC `ret 0`: plan 3.2)" % (key, name, ", ".join(str(k) for k in sorted(masks)),
+                                                    ", ".join(str(masks[k]) for k in sorted(masks))))
             for suffix, what in (("", "V6"), (".reseed", "V5"), (".disc", "DISC V6")):
                 mine = os.path.join(od, name + suffix + ".bin")
                 if os.path.exists(mine):
+                    ref, mine = obj100_pair(sadc, od, name, suffix, masks)
                     diffs.append((ref, mine, what, pool.submit(run_diff, [sys.executable, tool, "diff", ref, mine, "--ulps",
                                                                           "0"], sadc)))
         for name in follow:
@@ -280,7 +391,8 @@ def run(key, exe, sadc, gdi, out_dir, extra, traces, jobs):
 
 
 def all_plain():
-    return M1 + M11 + P7 + HOSTOBJ + DROWN + HUD + RINGS + SUPER + ITEMBOX + FISHCAM + PLAYABLE_TIKAL + PLAYABLE_EGGMAN
+    return M1 + M11 + P7 + HOSTOBJ + DROWN + HUD + RINGS + SUPER + ITEMBOX + FISHCAM + PLAYABLE_TIKAL + PLAYABLE_EGGMAN + \
+        OBJ100
 
 
 def run_follow(key, exe, sadc, gdi, od, names, jobs):
@@ -325,7 +437,7 @@ def main():
                     "tasks (implies nothing about strictness: combine with --tolerant to see the residuals classified)")
     ap.add_argument("--pure", action="store_true", help="also the information run with only the pad injected")
     ap.add_argument("--trace", action="append", default=[], help="reference trace name (default: M1, M1.1, Phase 7, "
-                    "HOSTOBJ, DROWN, HUD, RINGS, SUPER, ITEMBOX, FISHCAM)")
+                    "HOSTOBJ, DROWN, HUD, RINGS, SUPER, ITEMBOX, FISHCAM, OBJ100)")
     ap.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 4, help="replay_test runs and sa1trace.py diffs at a "
                     "time (default: every core)")
     a = ap.parse_args()
